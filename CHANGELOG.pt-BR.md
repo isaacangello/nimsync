@@ -4,6 +4,14 @@
 
 ## [Não lançado]
 
+## [0.7.0] - 2026-12-07
+
+### Adicionado
+
+- nimsync doctor --fix-keys nvidia|empty corrige modelos cuja chave não resolve: nvidia remove o override settings.apiKey do modelo, que passa a usar a chave padrão do provider (com backup e rollback da config), e empty declara export NOME="" no ~/.zshrc para cada nome ausente, para você preencher
+- os dois modos mostram o plano antes de escrever (--dry-run para conferir, --yes para pular a pergunta), pedem confirmação quando interativo e testam de novo os modelos afetados
+- o doctor agora distingue chave ausente (sem chave) de chave declarada mas vazia (vazia) e lista os nomes das chaves com o estado de cada uma e os que já existem no ~/.zshrc — os valores saem sempre mascarados
+
 ## [0.6.0] - 2026-11-22
 
 ### Adicionado

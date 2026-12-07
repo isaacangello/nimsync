@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+### Added
+
+- nimsync doctor --fix-keys nvidia|empty fixes models whose key does not resolve: nvidia drops the per-model settings.apiKey override so the model uses the provider default key (config backup + rollback), and empty declares export NAME="" in ~/.zshrc for every missing key name so you can fill it in
+- both modes print the plan before writing (--dry-run to check it, --yes to skip the prompt), ask for confirmation when interactive, and re-test the affected models after applying
+- doctor now tells a missing key (sem chave) apart from a declared-but-empty one (vazia) and lists the key names with their state plus the ones already declared in ~/.zshrc — values are always masked
+
 ## [0.6.0] - 2026-11-22
 
 ### Added
