@@ -9,6 +9,14 @@
 - Credential-safe exports by default and an explicit, password-protected `--include-secrets` option using `scrypt` and authenticated `AES-256-GCM`.
 - Windows x64 release builds and Linux/Windows CI validation; `nimsync-stats` no longer depends on Bash, `gh`, `jq`, or `curl`.
 
+## [0.7.2] - 2026-12-07
+
+### Added
+
+- Native Windows execution and persistent user environment support
+- Portable configuration export/import with credential-safe defaults and optional password-encrypted credentials
+- Cross-platform release artifacts, Bash-free stats, and Windows npm installation validation
+
 ## [0.7.1] - 2026-12-07
 
 ### Fixed
