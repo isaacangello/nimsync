@@ -1,14 +1,12 @@
-// O coração (v2): descoberta = UNIÃO das fontes; veredito = SONDAGEM.
+// Core (v2): discovery combines all sources; probes determine route status.
 //
-// Lições incorporadas:
-//   - /v1/models NÃO é autoritativo (NVIDIA omite modelos vivos; AIHubMix lista aposentados)
-//   - badge "Free Endpoint" do site pode mentir; ID "-free" também pode estar aposentado
-//   - todo candidato elegível é sondado quando a conta não é confiável; timeout/rede
-//     é inconclusivo (mostrado, nunca agido)
-//   - modelos CONFIGURADOS sempre aparecem no relatório, mesmo que tenham sumido
-//     de todas as fontes (fantasmas), e são sondados quando necessário
-//   - PAGO é decisão do usuário: sem --include-paid, rotas pagas ficam fora da
-//     whitelist; com ele, entram como candidatos explícitos ([$])
+// Design notes:
+//   - /v1/models is not authoritative: NVIDIA omits active models; AIHubMix lists retired ones.
+//   - The site's "Free Endpoint" badge and a "-free" ID can both be misleading.
+//   - Probe eligible candidates when account data is not trusted; timeouts and network
+//     failures are inconclusive and must never trigger automatic removal.
+//   - Always report configured models, including those absent from every source (ghosts).
+//   - Paid routes are opt-in: exclude them by default; tag them [$] when requested.
 
 import { normKey } from "./normalize";
 import { NVIDIA_PROFILE, type ProviderProfile } from "./profile";
@@ -25,7 +23,7 @@ export interface ReportInputs {
   refresh?: boolean;
   noProbe?: boolean;
   timeoutMs?: number;
-  /** opt-in explícito: candidatos pagos (freemium) entram na whitelist */
+  /** Explicitly opt into paid freemium candidates. */
   includePaid?: boolean;
 }
 
@@ -37,7 +35,7 @@ const metaByNorm = (meta: Record<string, ModelsDevModel>): Map<string, ModelsDev
 
 const isChat = (m?: ModelsDevModel): boolean => Boolean(m?.tool_call || m?.reasoning);
 
-/** Heurística pela descrição do card (para modelos sem catálogo no models.dev). */
+/** Use card descriptions to identify non-chat models missing from models.dev. */
 function looksNonChat(text?: string): boolean {
   if (!text) return false;
   return /(text-to-speech|tts|speech|audio|voice|embedding|retrieval|rerank|ocr|object detection|3d object|video|image generation|pose|driving|detector|moderation|translation|safety model|guard)/i.test(
@@ -55,12 +53,12 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
   const siteByNorm = new Map<string, SiteModel>();
   for (const c of inputs.siteCards) siteByNorm.set(normKey(`${c.publisher}/${c.slug}`), c);
 
-  const rows = new Map<string, ModelRow>(); // normKey -> row (dedupe)
+  const rows = new Map<string, ModelRow>(); // normKey -> row (deduplicated)
 
   const originOf = (hasSite: boolean, hasMd: boolean): ModelRow["origin"] =>
     hasSite && hasMd ? "site+md" : hasSite ? "site" : hasMd ? "md" : "account";
 
-  // ---------- 1) universo do SITE (fonte primária de descoberta no NVIDIA)
+  // ---------- 1) site catalog (primary discovery source for NVIDIA)
   for (const card of inputs.siteCards) {
     const key = normKey(`${card.publisher}/${card.slug}`);
     const m = meta.get(key);
@@ -80,17 +78,17 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     };
 
     if (!card.freeEndpoint) {
-      // configurado sem Free Endpoint? segue para a sondagem (pode estar vivo)
+      // Configured models without a Free Endpoint badge still need probing.
       base.status = configured ? "inconclusive" : "notfree";
-      if (!configured) base.note = "sem badge Free Endpoint (container/download) — não entra na config";
+      if (!configured) base.note = "no Free Endpoint badge (container/download); not a config candidate";
       rows.set(key, base);
       continue;
     }
 
     if (configured) {
       if (!accountSet.has(key)) {
-        base.status = "inconclusive"; // sondagem decide (lote 5a)
-        base.note = "aguardando sondagem (fora do /v1/models)";
+        base.status = "inconclusive"; // Probe decides in stage 5a.
+        base.note = "awaiting probe (absent from /v1/models)";
       } else {
         base.status = "alive";
         if (card.deprecationDays != null) {
@@ -108,7 +106,7 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     rows.set(key, base);
   }
 
-  // ---------- 2) conta sem card no site
+  // ---------- 2) account models without site cards
   for (const id of inputs.account) {
     const key = normKey(id);
     if (rows.has(key)) continue;
@@ -126,43 +124,43 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     };
 
     if (profile.probeDirect) {
-      // profiles sem site: listagem da conta não garante a rota
+      // For profiles without a site catalog, account listings do not guarantee a route.
       if (configured) {
         if (profile.probeAccountConfigured) {
           row.status = "unverified";
-          row.note = "aguardando sondagem (a listagem da conta não garante a rota)";
+          row.note = "awaiting probe (account listing does not guarantee the route)";
         } else {
           row.status = "alive";
         }
       } else if (profile.freeFilter && !free) {
-        // freemium: pago por padrão; com --include-paid vira candidato explícito
+        // Paid freemium routes are excluded unless explicitly requested.
         if (inputs.includePaid) {
           row.paidModel = true;
           row.freeEndpoint = true;
-          row.note = "[$] pago — incluído por opt-in (--include-paid)";
+          row.note = "[$] paid route — included by opt-in (--include-paid)";
         } else {
           row.status = "notfree";
-          row.note = "modelo pago — listado na conta, mas fora da whitelist gratuita";
+          row.note = "paid route listed by the account, but excluded from the free whitelist";
         }
       }
-      // gratuito não configurado fica unverified e será sondado, conforme o perfil
+      // Unconfigured free models remain unverified and are probed when appropriate.
     } else if (!m) {
       row.status = "nonchat";
-      row.note = "na sua conta, sem metadados (provavelmente embedding/rerank/visão)";
+      row.note = "listed by the account without metadata (possibly embedding/rerank/vision)";
     } else {
       row.status = configured ? "alive" : "unverified";
-      row.note = configured ? undefined : "no models.dev, sem card no site — sonda antes de usar";
+      row.note = configured ? undefined : "absent from models.dev and site catalog; probe before use";
     }
     rows.set(key, row);
   }
 
-  // ---------- 3) models.dev sem card e sem presença na conta
+  // ---------- 3) models.dev entries absent from the site and account
   for (const [id, m] of Object.entries(inputs.meta)) {
     const key = normKey(id);
     if (rows.has(key)) continue;
     const configured = cfgSet.has(key);
     const free = profile.freeFilter ? profile.isFree(id, m) : undefined;
-    const isFreeProfile = profile.probeDirect && !profile.freeFilter; // google/groq: catálogo todo elegível
+    const isFreeProfile = profile.probeDirect && !profile.freeFilter; // Google/Groq: the full catalog is eligible.
     rows.set(key, {
       id,
       name: m.name,
@@ -179,20 +177,20 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
       meta: m,
       note: profile.freeFilter
         ? free || configured
-          ? "gratuito no models.dev, fora do /v1/models — aguardando sondagem"
-          : "modelo pago no models.dev — fora da whitelist gratuita"
+          ? "free on models.dev, absent from /v1/models; awaiting probe"
+          : "paid on models.dev; excluded from the free whitelist"
         : isFreeProfile
-          ? "só no models.dev, fora da listagem da conta — sonda antes de usar"
-          : "só no models.dev — sem card no site e fora do /v1/models",
+          ? "only on models.dev, absent from account listing; probe before use"
+          : "only on models.dev; absent from site and /v1/models",
     });
     if (profile.freeFilter && !free && inputs.includePaid) {
       const r = rows.get(key)!;
       r.freeEndpoint = true;
-      r.note = "[$] pago — incluído por opt-in (--include-paid)";
+      r.note = "[$] paid route — included by opt-in (--include-paid)";
     }
   }
 
-  // ---------- 4) FANTASMAS: configurados que não aparecem em nenhuma fonte
+  // ---------- 4) ghosts: configured models absent from all sources
   for (const id of inputs.configured) {
     const key = normKey(id);
     if (rows.has(key)) continue;
@@ -200,9 +198,9 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
       id,
       origin: "account",
       configured: true,
-      status: "inconclusive", // sondagem decide
+      status: "inconclusive", // The probe decides.
       freeEndpoint: profile.freeFilter ? profile.isFree(id) : undefined,
-      note: "na config, mas sumiu de site, conta e models.dev — aguardando sondagem",
+      note: "in config but absent from site, account, and models.dev; awaiting probe",
     });
   }
 
@@ -215,7 +213,7 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     };
   };
 
-  // ---------- 5) sondagens (concorrência 4)
+  // ---------- 5) probes (concurrency: four)
   let probes = 0;
   if (!inputs.noProbe) {
     const queue: Array<() => Promise<void>> = [];
@@ -227,25 +225,25 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
             ? "deprecating"
             : "alive";
         if (profile.freeFilter && row.meta?.status === "deprecated") row.deprecationSource = "modelsdev";
-        if (row.note?.includes("sondagem") || row.note?.includes("listagem")) row.note = undefined;
+        if (row.note?.includes("probe") || row.note?.includes("listing")) row.note = undefined;
         if (!accountSet.has(normKey(row.id)) && row.status === "alive" && !profile.probeAccountConfigured) {
           row.status = "deprecating";
-          row.note = "fora do /v1/models mas AINDA RESPONDE (sunset) — remova só quando parar";
+          row.note = "absent from /v1/models but still responds (sunset); remove only after it stops";
         }
       } else if (r.verdict === "alive-quota") {
         row.status = row.deprecationDays != null ? "deprecating" : "alive";
-        row.note = "429 — vivo, mas em cota/rate-limit (free tier)";
+        row.note = "429 — active but quota/rate limited (free tier)";
       } else if (r.verdict === "alive-paid") {
         row.status = "paid";
-        row.note = "rota existe, mas respondeu bloqueio de saldo — NÃO é modelo morto";
+        row.note = "route exists but is balance-blocked; this is not a dead model";
       } else if (r.verdict === "gone") {
         row.status = "dead";
         row.note = profile.hasSite
-          ? "sondagem confirmou o fim (HTTP 410 Gone / 404)"
-          : "sondagem confirmou o fim (model_retired / sem canal / 404)";
+          ? "probe confirmed the route is gone (HTTP 410 Gone / 404)"
+          : "probe confirmed the route is gone (model_retired / no channel / 404)";
       } else {
         row.status = "deprecating";
-        row.note = "sondagem inconclusiva (fila/thinking/rede) — NÃO removido automaticamente";
+        row.note = "probe inconclusive (queue/thinking/network); never removed automatically";
       }
     };
 
@@ -261,7 +259,7 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
       });
     };
 
-    // 5a. TODOS os configurados em dúvida + fantasma: sondar
+    // 5a. Probe all uncertain configured models and ghosts.
     for (const row of rows.values()) {
       if (row.configured && (row.status === "inconclusive" || row.status === "unverified")) {
         queue.push(async () => {
@@ -271,17 +269,17 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
       }
     }
 
-    // 5b. novos candidatos — sondar + filtrar chat
+    // 5b. Probe new candidates and filter out non-chat models.
     const isCandidate = (row: ModelRow): boolean => {
       if (row.configured) return false;
-      if (row.freeEndpoint) return true; // site-free (NVIDIA) · gratuito (freemium) · opt-in pago
-      // google/groq (sem filtro de gratuidade): só o que a CONTA lista é candidato
+      if (row.freeEndpoint) return true; // Site-free, free freemium, or paid by opt-in.
+      // Without a free filter, Google/Groq candidates must be listed by the account.
       return !profile.freeFilter && profile.probeDirect && accountSet.has(normKey(row.id));
     };
     for (const row of rows.values()) {
       if (isCandidate(row) && row.status === "unverified") {
         queue.push(async () => {
-          // contas confiáveis p/ candidatos: sem sondagem (economiza cota)
+          // Trusted account candidates skip probes to save quota.
           if (accountSet.has(normKey(row.id)) && !profile.probeAccountCandidates) {
             markChatWorthiness(row);
             if (row.status === "unverified") row.status = "new-ready";
@@ -296,30 +294,30 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
             markChatWorthiness(row);
             if (row.status === "unverified") {
               row.status = "new-ready";
-              row.note = "429 — vivo, mas em cota/rate-limit (free tier)";
+              row.note = "429 — active but quota/rate limited (free tier)";
             }
           } else if (r.verdict === "alive-paid") {
             if (row.paidModel) {
-              // opt-in pago sem saldo: não utilizável de fato
+              // An opted-in paid route without balance is not usable.
               row.status = "notfree";
               row.freeEndpoint = false;
               row.paidModel = false;
-              row.note = "rota existe, mas exige saldo (403) — topie o saldo ou remova o opt-in";
+              row.note = "route exists but requires a balance (403); add balance or remove the opt-in";
             } else {
               row.status = "notfree";
               row.freeEndpoint = false;
-              row.note = "rota existe, mas exige saldo (403) — não entra na whitelist gratuita";
+              row.note = "route exists but requires a balance (403); excluded from the free whitelist";
             }
           } else if (r.verdict === "gone") {
             row.status = "dead";
             row.note = profile.hasSite
-              ? "badge Free Endpoint, mas o endpoint responde 404/410 — não utilizável (ainda)"
+              ? "Free Endpoint badge, but route returns 404/410; not usable"
               : row.paidModel
-                ? "ID pago listado, mas aposentado/sem canal — não utilizável"
-                : "ID gratuito listado, mas aposentado/sem canal — não utilizável";
+                ? "listed paid ID is retired or has no channel; not usable"
+                : "listed free ID is retired or has no channel; not usable";
           } else {
             row.status = "inconclusive";
-            row.note = "sondagem inconclusiva (fila/rede) — rode de novo mais tarde";
+            row.note = "probe inconclusive (queue/network); retry later";
           }
         });
       }
@@ -335,7 +333,7 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     await Promise.all(workers);
   }
 
-  // ---------- 6) distribui nas 4 seções
+  // ---------- 6) distribute rows into four report sections
   const report: Report = {
     freeEndpoint: [],
     noFreeEndpoint: [],
@@ -360,9 +358,9 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
     nonchat: 8,
   } as const;
   const wantSection1 = (row: ModelRow): boolean => {
-    if (row.configured) return true; // conjunto ativo do usuário
+    if (row.configured) return true; // The user's active model set.
     if (row.freeEndpoint || row.paidModel) return true;
-    // google/groq: o que a conta lista é a oferta real — seção 1
+    // For Google/Groq, the account listing is the actual offer.
     if (profile.probeDirect && !profile.freeFilter && row.origin === "account") return true;
     return false;
   };
@@ -387,29 +385,29 @@ export async function computeReport(inputs: ReportInputs): Promise<Report> {
   return report;
 }
 
-/** candidato vivo: só vira "new-ready" se parecer chat; senão vai pro resto */
+/** Mark an active candidate ready only if it appears to be a chat model. */
 function markChatWorthiness(row: ModelRow): void {
   if (row.meta) {
     if (!isChat(row.meta)) {
       row.status = "nonchat";
-      row.note = "existe e responde, mas sem tool_call/reasoning no models.dev (não é chat)";
+      row.note = "responds but has no tool_call/reasoning metadata on models.dev (not chat)";
     }
     return;
   }
   if (looksNonChat(row.description)) {
     row.status = "nonchat";
-    row.note = "responde, mas a descrição indica não-chat (TTS/embedding/visão…)";
+    row.note = "responds, but its description indicates a non-chat model (TTS/embedding/vision…)";
   }
-  // sem meta e descrição ambígua: mantém como candidato (o usuário decide)
+  // Ambiguous descriptions without metadata remain candidates for the user to decide.
 }
 
-/** separa "publisher/slug" tolerando IDs com pontos */
+/** Split publisher/slug while allowing dots in IDs. */
 function slugOf(id: string): { publisher: string; slug: string } {
   const [publisher, ...rest] = id.split("/");
   return { publisher, slug: rest.join("/") };
 }
 
-/** Valores de reasoning_effort para as variants, a partir do models.dev. */
+/** Return reasoning_effort variant values from models.dev. */
 export function effortValues(m?: ModelsDevModel, profile: ProviderProfile = NVIDIA_PROFILE): string[] {
   const opts = m?.reasoning_options?.find((o) => o.type === "effort")?.values;
   if (opts?.length) return opts;

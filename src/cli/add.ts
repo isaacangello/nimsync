@@ -1,12 +1,11 @@
-// nimsync add <id...> — adiciona modelo(s) por ID, à mão.
+// nimsync add <id...> — manually add model IDs.
 //
-// Diferente do `update --all` (que só oferece o que foi DESCOBERTO no
-// catálogo/conta/site), aqui o usuário escolhe o ID explicitamente. A sonda
-// continua obrigatória por padrão: um ID que não responde não entra na config.
+// Unlike `update --all`, this command accepts IDs explicitly. Probing is
+// required by default; an unresponsive model is not added to the config.
 //
-// exit 0 = tudo certo | 1 = nada foi adicionado (IDs recusados) | 2 = erro
+// exit 0 = success | 1 = no IDs added | 2 = error
 
-import { readConfig, configuredModels, applyConfigEdits, type AddSpec } from "../core/config";
+import { defaultConfigPath, readConfig, configuredModels, applyConfigEdits, type AddSpec } from "../core/config";
 import { resolveEnv } from "../core/env";
 import { fetchModelsDev } from "../sources/modelsdev";
 import { probeChatModel } from "../sources/slugmap";
@@ -29,39 +28,39 @@ interface Candidate {
 export async function runAdd(opts: CliOptions): Promise<number> {
   const ids = (opts.modelIds ?? []).map((s) => s.trim()).filter(Boolean);
   if (ids.length === 0) {
-    console.error("uso: nimsync add <model-id> [<model-id> ...] [--provider <id>]");
+    console.error("Usage: nimsync add <model-id> [<model-id> ...] [--provider <id>]");
     return 2;
   }
 
-  const cfg = readConfig(opts.config ?? defaultPath(), opts.provider, opts.profile);
+  const cfg = readConfig(opts.config ?? defaultConfigPath(), opts.provider, opts.profile);
   const profile = cfg.profile;
   const configured = new Set(configuredModels(cfg).map(normKey));
 
-  // ---- metadados (nome, limites, reasoning_effort) do catálogo do provider
+  // ---- provider catalog metadata (name, limits, reasoning_effort)
   const meta = await fetchModelsDev(Boolean(opts.refresh), profile.catalogId);
   const metaByNorm = new Map<string, ModelsDevModel>();
   for (const [id, m] of Object.entries(meta)) metaByNorm.set(normKey(id), m);
 
-  // ---- chave (necessária para a sonda)
+  // ---- API key (required for probing)
   const apiKey = profile.envKeys.map((k) => resolveEnv(k)).find(Boolean);
 
   const candidates: Candidate[] = [];
   for (const id of ids) {
     if (configured.has(normKey(id))) {
-      candidates.push({ id, accepted: false, reason: "já configurado" });
+      candidates.push({ id, accepted: false, reason: "already configured" });
       continue;
     }
     const m = metaByNorm.get(normKey(id));
     const cand: Candidate = { id, meta: m, accepted: false };
-    // --no-probe: entra sem sondar e sem precisar de chave
+    // --no-probe: add without probing or requiring a key
     if (opts.noProbe) {
       cand.accepted = true;
-      cand.reason = "adicionado sem sonda (--no-probe)";
+      cand.reason = "added without probing (--no-probe)";
       candidates.push(cand);
       continue;
     }
     if (!apiKey) {
-      cand.reason = `sem chave ${profile.label} para sondar (use --no-probe para adicionar sem confirmar)`;
+      cand.reason = `no ${profile.label} key available for probing (use --no-probe to add without confirmation)`;
       candidates.push(cand);
       continue;
     }
@@ -69,16 +68,16 @@ export async function runAdd(opts: CliOptions): Promise<number> {
     cand.verdict = verdict;
     if (verdict === "alive" || verdict === "alive-quota") {
       cand.accepted = true;
-      cand.reason = verdict === "alive-quota" ? "respondeu 429 (vivo, com cota)" : "respondeu";
+      cand.reason = verdict === "alive-quota" ? "returned 429 (alive, quota-limited)" : "responded";
     } else if (verdict === "alive-paid") {
-      // o usuário pediu o ID explicitamente: entra, mas avisado
+      // The ID was explicitly requested; add it with a warning.
       cand.accepted = true;
       cand.paid = true;
-      cand.reason = "rota viva, mas exige saldo (403) — adicionada por pedido explícito";
+      cand.reason = "route is active but requires a balance (403); added by explicit request";
     } else if (verdict === "gone") {
-      cand.reason = "a sonda confirmou o fim (404/410) — não entra";
+      cand.reason = "probe confirmed the route is gone (404/410); not added";
     } else {
-      cand.reason = "sonda inconclusiva (fila/rede) — rode de novo ou use --no-probe";
+      cand.reason = "probe inconclusive (queue/network); retry or use --no-probe";
     }
     candidates.push(cand);
   }
@@ -95,7 +94,7 @@ export async function runAdd(opts: CliOptions): Promise<number> {
     paid: c.paid,
   }));
 
-  // ---- modo --json: só o plano, nada é escrito
+  // ---- --json mode: print the plan without writing
   if (opts.json) {
     printJson({
       command: "add",
@@ -108,7 +107,7 @@ export async function runAdd(opts: CliOptions): Promise<number> {
     return accepted.length > 0 ? 0 : 1;
   }
 
-  // ---- plano (sempre mostrado)
+  // ---- show the plan before applying
   console.log(`${C.bold}nimsync add${C.reset} — ${profile.label} ${C.dim}(${cfg.providerId})${C.reset}`);
   for (const c of candidates) {
     const mark = c.accepted ? `${C.green}+${C.reset}` : `${C.red}✗${C.reset}`;
@@ -116,34 +115,30 @@ export async function runAdd(opts: CliOptions): Promise<number> {
     console.log(`  ${mark} ${c.id}${tag} ${C.dim}— ${c.reason ?? ""}${C.reset}`);
   }
   if (accepted.length === 0) {
-    console.log(`\n${C.yellow}nada a adicionar.${C.reset}`);
+    console.log(`\n${C.yellow}Nothing to add.${C.reset}`);
     return 1;
   }
 
   if (opts.dryRun) {
-    console.log(`\n${C.dim}--- dry-run: nada foi escrito ---${C.reset}`);
+    console.log(`\n${C.dim}--- dry run: nothing was written ---${C.reset}`);
     console.log(`  ${accepted.map((s) => s.id).join(", ")}`);
     return 0;
   }
 
-  // ---- confirmação (TTY) — nada é aplicado sem s
-  if (!(await confirmWrite(opts, `Adicionar ${accepted.length} modelo(s)? (s/n) `))) {
-    console.log(`${C.dim}cancelado — nada foi escrito.${C.reset}`);
+  // ---- confirmation (TTY); changes are never applied implicitly
+  if (!(await confirmWrite(opts, `Add ${accepted.length} model(s)? (y/n) `))) {
+    console.log(`${C.dim}Canceled; nothing was written.${C.reset}`);
     return 1;
   }
 
   const result = applyConfigEdits(cfg.path, cfg, specs, []);
   console.log(
-    `${C.green}✓ ${result.added.length} modelo(s) adicionado(s)${C.reset} — backup: ${C.dim}${result.backup}${C.reset}`
+    `${C.green}✓ Added ${result.added.length} model(s)${C.reset} — backup: ${C.dim}${result.backup}${C.reset}`
   );
   for (const a of result.added) console.log(`  ${C.green}+${C.reset} ${a}`);
   if (refused.length > 0) {
-    console.log(`\n${C.yellow}${refused.length} recusado(s).${C.reset}`);
+    console.log(`\n${C.yellow}${refused.length} model(s) refused.${C.reset}`);
   }
-  console.log(`\n${C.dim}próximo passo: opencode service restart${C.reset}`);
+  console.log(`\n${C.dim}Next step: restart the OpenCode service.${C.reset}`);
   return 0;
-}
-
-function defaultPath(): string {
-  return `${process.env.HOME}/.config/opencode/opencode.jsonc`;
 }

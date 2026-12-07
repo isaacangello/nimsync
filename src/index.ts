@@ -1,88 +1,76 @@
 #!/usr/bin/env bun
-// nimsync — sincroniza providers de IA com a whitelist de modelos do OpenCode.
-// Filosofia: GRÁTIS primeiro (chave gratuita) · freemium com opt-in · pago só se você pedir.
+// nimsync — sync AI providers with the OpenCode model whitelist.
+// Free first; freemium paid routes are opt-in.
 //
-//   nimsync                TUI interativa (checkboxes, preview, aplicar)
-//   nimsync providers      painel de provedores: tier, chave, estado (read-only)
-//   nimsync init           cria provider (+ wizard de onboarding e perfis custom)
-//   nimsync check          relatório de TODOS os providers configurados (não escreve)
-//   nimsync update         aplica mudanças num provider (backup + validação c/ rollback)
-//   nimsync list           modelos configurados com origem (offline)
-//   nimsync doctor         testa cada modelo configurado com request mínima
+//   nimsync                interactive TUI
+//   nimsync providers      provider status (read-only)
+//   nimsync init           configure a provider or custom profile
+//   nimsync check          report on configured providers (read-only)
+//   nimsync update         apply provider changes with backup and rollback
+//   nimsync list           show configured models and provenance
+//   nimsync doctor         probe configured models with minimal requests
 
 import type { CliOptions } from "./types";
 import { isProfileName } from "./core/profile";
 import { version as VERSION } from "../package.json";
 
-const HELP = `nimsync v${VERSION} — providers de IA ↔ OpenCode (grátis primeiro)
+const HELP = `nimsync v${VERSION} — AI providers ↔ OpenCode (free first)
 
-USO
-  nimsync [comando] [flags]
+USAGE
+  nimsync [command] [flags]
 
-COMANDOS
-  tui (default)   painel interativo: revisar novos/mortos/deprecando e aplicar
-  providers       painel de provedores: tier (free/freemium/paid/local), chave, estado
-  init            cria o provider no opencode.jsonc (+ wizard se nada configurado)
-  check           relatório de TODOS os providers configurados (exit 1 = pendências)
-  update          aplica mudanças num provider (backup automático + rollback)
-  add <id...>     adiciona modelo(s) por ID (sonda antes; usa metadados do models.dev)
-  remove <id...>  remove modelo(s) da config (por ID, vivo ou morto)
-  refresh-meta    atualiza limites/variantes dos modelos já configurados
-  restore         volta a um backup .bak-nimsync-<ts> (alias: reset)
-  uninstall       remove um provider da config (+ proveniência e perfil custom)
-  list            modelos configurados com origem (offline; não escreve)
-  doctor          request mínima para cada modelo configurado (chave, latência, rota)
-                  --fix-keys nvidia  modelos sem chave passam a usar a chave do provider
-                  --fix-keys empty   declara as chaves (vazias) no ~/.zshrc
+COMMANDS
+  tui (default)   review new, dead, and deprecated models; apply selected changes
+  providers       show provider tier, key status, and configuration state
+  init            create a provider or run the setup wizard
+  check           report on all configured providers (exit 1 = pending changes)
+  update          apply provider changes with backup and rollback
+  add <id...>     add model IDs after probing
+  remove <id...>  remove configured model IDs
+  refresh-meta    update limits and variants
+  restore         restore a .bak-nimsync-<timestamp> backup (alias: reset)
+  uninstall       remove a provider block and its nimsync state
+  list            show configured models and provenance (offline)
+  doctor          probe each configured model
+  export <file>   export providers and nimsync state; omits credential values by default
+  import <file>   validate, preview, and merge a transfer archive
 
-PROVIDERS BUILT-IN
-  nvidia       free      NVIDIA NIM trial (build.nvidia.com)        marcador " ·NIM"
-  google       free      Google AI Studio (cota por conta)          marcador " ·GEM"
-  groq         free      Groq (cota por conta)                      marcador " ·GROQ"
-  openrouter   freemium  só IDs ":free" entram por padrão           marcador " ·OR"
-  aihubmix     freemium  só "-free/:free" entram por padrão         marcador " ·MIX"
-  custom       paid      qualquer endpoint OpenAI-compatible (seu)
+BUILT-IN PROVIDERS
+  nvidia       free      NVIDIA NIM trial endpoints                 marker " ·NIM"
+  google       free      Google AI Studio free quota                marker " ·GEM"
+  groq         free      Groq free quota                            marker " ·GROQ"
+  openrouter   freemium  only :free IDs by default                  marker " ·OR"
+  aihubmix     freemium  only -free/:free IDs by default            marker " ·MIX"
+  custom       paid      any OpenAI-compatible gateway
 
 FLAGS
-  --profile <nome>   nvidia | google | groq | openrouter | aihubmix | custom
-  --config <path>    caminho do opencode.jsonc (default: ~/.config/opencode/opencode.jsonc)
-  --provider <id>    id do provider na config; também infere o perfil
-  --refresh          ignora cache (6h) das fontes
-  --include-paid     incluir modelos PAGOS como candidatos (freemium; nunca é default)
-  --yes              aceita defaults sem perguntar (update: remove mortos; adiciona só com --all)
-  --all              adiciona todos os novos elegíveis (update) · refresh-meta: inclui manuais
-  --dry-run          mostra o plano/prévia sem escrever (init/update/add/remove/refresh-meta)
-  --json             saída estruturada (providers/init/check/update/add/remove/restore/uninstall)
-  --timeout-ms <n>   timeout por request (sondagens/doctor; default do doctor: 60000)
-  --no-probe         não sonda (add: adiciona sem confirmar que o modelo responde)
-  --allow-lower      refresh-meta: permite REDUZIR limites (por padrão só amplia)
-  --backup <id>      restore: timestamp do backup (ex: 20261119175252) ou caminho
-  --latest           restore: usa o backup mais recente
-  --list             restore: só lista os backups disponíveis
-  --fix-keys <modo>  doctor: corrige modelos sem chave — nvidia (usa a chave padrão
-                     do provider, remove o override do modelo) · empty (declara
-                     export VAZIO no ~/.zshrc e mostra os nomes das chaves)
+  --profile <name>   nvidia | google | groq | openrouter | aihubmix | custom
+  --config <path>    OpenCode config (default: ~/.config/opencode/opencode.jsonc)
+  --provider <id>    provider ID from the config; also infers the profile
+  --refresh          bypass the six-hour source caches
+  --include-paid     include paid freemium routes (opt-in)
+  --yes              accept defaults without prompting
+  --all              include all eligible additions; refresh-meta also includes manual models
+  --dry-run          preview changes without writing
+  --json             print structured output; never writes
+  --timeout-ms <n>   request timeout in milliseconds
+  --no-probe         add model IDs without probing
+  --allow-lower      allow refresh-meta to reduce limits
+  --backup <id>      restore a backup by timestamp or path
+  --latest           restore the most recent backup
+  --list             list available backups
+  --fix-keys <mode>  doctor: nvidia uses the provider key; empty declares missing names
+  --include-secrets  export: include credentials in a password-protected payload
 
-CRUD DE MODELOS
-  nimsync add <id...>      adiciona por ID (sonda obrigatória; --no-probe pula)
-  nimsync remove <id...>   remove por ID (qualquer modelo configurado)
-  nimsync refresh-meta     recalcula limit.context/output e variants (mostra o diff)
-  nimsync restore --list   lista backups · --latest restaura o mais recente
-  nimsync uninstall --provider <id>   remove o bloco do provider (config + estado)
+CUSTOM PROVIDER EXAMPLE
+  nimsync init --profile custom --provider mygateway \\
+    --base-url https://mygateway.example/v1 --key-env MYGATEWAY_API_KEY
 
-INIT CUSTOM (qualquer gateway OpenAI-compatible)
-  nimsync init --profile custom --provider meugateway \\
-    --base-url https://meugateway.example/v1 --key-env MEUGATEWAY_API_KEY [--marker " ·GW"]
+TRANSFER
+  nimsync export <file> [--include-secrets]
+  nimsync import <file> [--dry-run] [--yes]
 
-ONBOARDING
-  nimsync init   (sem nenhum provider) → wizard: grátis primeiro, mostra onde criar a chave
-
-FONTES DE DADOS
-  1. /v1/models na sua conta + sondagem real (a listagem sozinha não é veredito)
-  2. models.dev/api.json (metadados: limites, custo, reasoning_effort, tool_call)
-  3. build.nvidia.com (somente NVIDIA: badges e "Deprecation in Nd")
-
-Versão semântica: https://semver.org/lang/pt-BR/
+Semantic versioning: https://semver.org/
 `;
 
 function parseArgs(argv: string[]): {
@@ -123,9 +111,10 @@ function parseArgs(argv: string[]): {
     else if (a === "--latest") opts.latest = true;
     else if (a === "--list") opts.listOnly = true;
     else if (a === "--allow-lower") opts.allowLower = true;
+    else if (a === "--include-secrets") opts.includeSecrets = true;
     else if (flagsWithArg.has(a)) {
       const value = argv[++i];
-      if (!value) throw new Error(`${a} exige um valor`);
+      if (!value) throw new Error(`${a} requires a value`);
       if (a === "--config") opts.config = value;
       else if (a === "--provider") opts.provider = value;
       else if (a === "--base-url") opts.baseUrl = value;
@@ -134,22 +123,22 @@ function parseArgs(argv: string[]): {
       else if (a === "--backup") opts.backup = value;
       else if (a === "--fix-keys") {
         if (value !== "nvidia" && value !== "empty") {
-          throw new Error(`--fix-keys exige nvidia|empty (recebi: ${value})`);
+          throw new Error(`--fix-keys expects nvidia|empty (received: ${value})`);
         }
         opts.fixKeys = value;
       } else if (a === "--timeout-ms") {
         const timeout = Number(value);
-        if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("--timeout-ms deve ser um número positivo");
+        if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("--timeout-ms must be a positive number");
         opts.timeoutMs = timeout;
       } else {
         if (!isProfileName(value)) {
-          throw new Error(`perfil desconhecido: ${value} (use nvidia|google|groq|openrouter|aihubmix|custom)`);
+          throw new Error(`Unknown profile: ${value} (use nvidia|google|groq|openrouter|aihubmix|custom)`);
         }
         opts.profile = value;
       }
     } else if (!a.startsWith("-") && !command) command = a;
     else if (!a.startsWith("-")) args.push(a);
-    else throw new Error(`flag desconhecida: ${a} (nimsync --help)`);
+    else throw new Error(`Unknown flag: ${a} (see nimsync --help)`);
   }
   return { command, args, opts, help, version };
 }
@@ -165,9 +154,15 @@ async function main(): Promise<number> {
     return 0;
   }
   const cmd = command ?? "tui";
-  // add/remove recebem IDs como posicionais: nimsync add <id> [<id>...]
+  // add/remove receive model IDs as positional arguments.
   if (cmd === "add" || cmd === "remove") opts.modelIds = args;
   switch (cmd) {
+    case "export":
+      if (args.length !== 1) throw new Error("Usage: nimsync export <file> [--include-secrets]");
+      return await import("./cli/export").then((m) => m.runExport(opts, args[0]));
+    case "import":
+      if (args.length !== 1) throw new Error("Usage: nimsync import <file>");
+      return await import("./cli/import").then((m) => m.runImport(opts, args[0]));
     case "providers":
       return await import("./cli/providers").then((m) => m.runProviders(opts));
     case "init":
@@ -194,7 +189,7 @@ async function main(): Promise<number> {
     case "tui":
       return await import("./tui/app").then((m) => m.runTui(opts));
     default:
-      console.error(`comando desconhecido: ${cmd} (nimsync --help)`);
+      console.error(`Unknown command: ${cmd} (see nimsync --help)`);
       return 2;
   }
 }

@@ -1,12 +1,12 @@
-// nimsync init — cria um provider no opencode.jsonc sem tocar nos demais.
+// nimsync init — add a provider to opencode.jsonc without changing others.
 //
-// Modos:
-//   init --profile <nome>                    → cria o perfil built-in
+// Modes:
+//   init --profile <name>                    → create a built-in profile
 //   init --profile custom --provider <id> \
-//        --base-url <url> --key-env <VAR>    → qualquer endpoint OpenAI-compatible
-//   init (sem flags, zero providers ativos)  → wizard de onboarding (grátis primeiro)
+//        --base-url <url> --key-env <VAR>    → register an OpenAI-compatible gateway
+//   init (no flags, no configured providers) → free-first onboarding wizard
 //
-// Usa a mesma edição JSONC cirúrgica, backup e validação com rollback do update.
+// Uses surgical JSONC edits, backups, and rollback validation like update.
 
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
@@ -16,28 +16,28 @@ import { defaultConfigPath, initProvider, previewProviderInit } from "../core/co
 import { allProfiles, customProfileFromDef, type CustomProfileDef, type ProviderProfile } from "../core/profile";
 import { resolveProfile } from "../core/resolve";
 import { allCustomProfiles, saveCustomProfile } from "../core/managed";
-import { resolveEnv } from "../core/env";
+import { resolveEnv, userEnvReloadInstruction, userEnvSetupInstruction } from "../core/env";
 import { C } from "../core/context";
 import { version as VERSION } from "../../package.json";
 import type { CliOptions } from "../types";
 
 export async function runInit(opts: CliOptions): Promise<number> {
-  // ---- perfil custom: exige os argumentos de definição
+  // ---- custom profile: require its definition arguments
   if (opts.profile === "custom") {
     if (!opts.provider || !opts.baseUrl || !opts.keyEnv) {
-      console.error("init --profile custom exige --provider <id>, --base-url <url> e --key-env <VAR>");
+      console.error("init --profile custom requires --provider <id>, --base-url <url>, and --key-env <VAR>");
       return 2;
     }
     return initCustom(opts);
   }
 
-  // ---- perfil explícito (ou inferido por --provider)
+  // ---- explicit profile (or infer from --provider)
   if (opts.profile || opts.provider) {
     const profile = resolveProfile(opts.provider, opts.profile);
     return initExplicit(opts, profile, opts.provider ?? profile.providerId);
   }
 
-  // ---- sem flags: wizard quando nada configurado; dica quando já há algo
+  // ---- no flags: wizard when nothing is configured, otherwise show a hint
   return runWizard(opts);
 }
 
@@ -47,13 +47,13 @@ async function initExplicit(opts: CliOptions, profile: ProviderProfile, provider
 
   if (preview === null) {
     if (opts.json) console.log(JSON.stringify({ provider: providerId, created: false }, null, 2));
-    else console.log(`provider "${providerId}" já existe em ${path} — nada a fazer`);
+    else console.log(`Provider "${providerId}" already exists in ${path}; nothing to do.`);
     return 0;
   }
   if (opts.dryRun) {
     if (opts.json) console.log(JSON.stringify({ provider: providerId, created: false, dryRun: true, preview }, null, 2));
     else {
-      console.log(`${C.dim}--- prévia do init (dry-run, nada foi escrito) ---${C.reset}`);
+      console.log(`${C.dim}--- init preview (dry run; nothing was written) ---${C.reset}`);
       console.log(preview);
     }
     return 0;
@@ -63,8 +63,8 @@ async function initExplicit(opts: CliOptions, profile: ProviderProfile, provider
   if (opts.json) {
     console.log(JSON.stringify({ provider: providerId, created: Boolean(result), backup: result?.backup ?? "" }, null, 2));
   } else if (result) {
-    console.log(`${C.green}✓ provider ${profile.label} criado${C.reset} (${providerId}) — backup: ${C.dim}${result.backup}${C.reset}`);
-    console.log(`  ${C.dim}próximo passo: nimsync check --provider ${providerId} --refresh${C.reset}`);
+    console.log(`${C.green}✓ Created ${profile.label} provider${C.reset} (${providerId}) — backup: ${C.dim}${result.backup}${C.reset}`);
+    console.log(`  ${C.dim}Next step: nimsync check --provider ${providerId} --refresh${C.reset}`);
   }
   return 0;
 }
@@ -88,25 +88,25 @@ async function initCustom(opts: CliOptions): Promise<number> {
   const profile = customProfileFromDef(def);
   const preview = previewProviderInit(path, profile, providerId);
   if (preview === null) {
-    console.log(`provider "${providerId}" já existe em ${path} — nada a fazer`);
+    console.log(`Provider "${providerId}" already exists in ${path}; nothing to do.`);
     return 0;
   }
   if (opts.dryRun) {
-    console.log(`${C.dim}--- prévia do init custom (dry-run) ---${C.reset}`);
+    console.log(`${C.dim}--- custom init preview (dry run) ---${C.reset}`);
     console.log(preview);
     return 0;
   }
   const result = initProvider(path, profile, providerId);
   if (result) {
-    saveCustomProfile(def); // registra para check/update/providers multi-provider
-    console.log(`${C.green}✓ provider custom criado${C.reset} (${providerId} → ${def.baseURL}) — backup: ${C.dim}${result.backup}${C.reset}`);
-    console.log(`  ${C.dim}tier: pago (tudo opt-in) · marcador "${marker}" · chave: ${"$"}{env:${def.initApiKeyEnv}}${C.reset}`);
-    console.log(`  ${C.dim}próximo passo: nimsync check --provider ${providerId} --refresh${C.reset}`);
+    saveCustomProfile(def); // Register for multi-provider check/update/providers.
+    console.log(`${C.green}✓ Created custom provider${C.reset} (${providerId} → ${def.baseURL}) — backup: ${C.dim}${result.backup}${C.reset}`);
+    console.log(`  ${C.dim}Tier: paid (opt-in) · marker "${marker}" · key: ${"$"}{env:${def.initApiKeyEnv}}${C.reset}`);
+    console.log(`  ${C.dim}Next step: nimsync check --provider ${providerId} --refresh${C.reset}`);
   }
   return 0;
 }
 
-// ---------- wizard de onboarding ----------
+// ---------- onboarding wizard ----------
 
 function configHasAnyManagedProvider(path: string): boolean {
   try {
@@ -123,44 +123,44 @@ function configHasAnyManagedProvider(path: string): boolean {
 async function runWizard(opts: CliOptions): Promise<number> {
   const path = opts.config ?? defaultConfigPath();
   if (configHasAnyManagedProvider(path)) {
-    console.log(`${C.bold}nimsync init${C.reset} — escolha um perfil: ${C.dim}nimsync init --profile nvidia|google|groq|openrouter|aihubmix${C.reset}`);
-    console.log(`${C.dim}  (ou crie um custom: init --profile custom --provider <id> --base-url <url> --key-env <VAR>)${C.reset}`);
+    console.log(`${C.bold}nimsync init${C.reset} — choose a profile: ${C.dim}nimsync init --profile nvidia|google|groq|openrouter|aihubmix${C.reset}`);
+    console.log(`${C.dim}  (or register a custom gateway: init --profile custom --provider <id> --base-url <url> --key-env <VAR>)${C.reset}`);
     return 0;
   }
 
   console.log(`${C.bold}nimsync — onboarding${C.reset}`);
-  console.log(`${C.dim}nenhum provider configurado ainda. A filosofia: GRÁTIS primeiro — pago é sempre opt-in.${C.reset}\n`);
+  console.log(`${C.dim}No provider is configured yet. Free first; paid routes are always opt-in.${C.reset}\n`);
 
   const candidates = allProfiles();
   candidates.forEach((p, i) => {
     const hasKey = p.envKeys.some((k) => resolveEnv(k));
-    const key = hasKey ? `${C.green}chave detectada ✓${C.reset}` : `${C.yellow}sem chave${C.reset}`;
+    const key = hasKey ? `${C.green}key detected ✓${C.reset}` : `${C.yellow}no key${C.reset}`;
     console.log(`  ${i + 1}. ${C.bold}${p.label}${C.reset} ${C.dim}[${p.tier}]${C.reset} — ${key} ${C.dim}${p.tierLabel}${C.reset}`);
   });
 
-  const pick = await ask(`\nAtivar qual? (1-${candidates.length}, vazio = sair) `);
+  const pick = await ask(`\nWhich provider should be enabled? (1-${candidates.length}, blank = exit) `);
   if (pick.eof) {
-    console.log(`${C.dim}saindo — rode nimsync init quando quiser.${C.reset}`);
+    console.log(`${C.dim}Exiting; run nimsync init again whenever you are ready.${C.reset}`);
     return 0;
   }
   const idx = Number(pick.text);
   if (!Number.isInteger(idx) || idx < 1 || idx > candidates.length) {
-    console.log(`${C.dim}saindo — rode nimsync init quando quiser.${C.reset}`);
+    console.log(`${C.dim}Exiting; run nimsync init again whenever you are ready.${C.reset}`);
     return 0;
   }
   const profile = candidates[idx - 1];
 
-  // garante a chave antes de escrever o bloco
+  // Ensure the key is available before writing the provider block.
   for (;;) {
     if (profile.envKeys.some((k) => resolveEnv(k))) break;
-    console.log(`\n${C.yellow}Chave ${profile.label} não encontrada.${C.reset}`);
-    if (profile.getKeyUrl) console.log(`  1. crie a chave grátis em: ${C.cyan}${profile.getKeyUrl}${C.reset}`);
-    console.log(`  2. adicione ao ~/.zshrc:  ${C.cyan}export ${profile.initApiKeyEnv}="${profile.keyExample}"${C.reset}`);
-    console.log(`  3. recarregue:            ${C.cyan}source ~/.zshrc${C.reset}`);
-    const again = await ask(`\n[enter] quando a chave estiver no ambiente · (s)air: `);
-    if (again.eof || /^s/i.test(again.text)) {
-      // EOF de stdin (pipe fechado) encerra graciosamente — nunca entra em loop
-      console.log(`${C.dim}saindo.${C.reset}`);
+    console.log(`\n${C.yellow}${profile.label} key not found.${C.reset}`);
+    if (profile.getKeyUrl) console.log(`  1. Create a free key at: ${C.cyan}${profile.getKeyUrl}${C.reset}`);
+    console.log(`  2. ${userEnvSetupInstruction(profile.initApiKeyEnv, profile.keyExample)}`);
+    console.log(`  3. ${userEnvReloadInstruction()}`);
+    const again = await ask(`\nPress Enter after setting the key in your environment, or type q to quit: `);
+    if (again.eof || /^q/i.test(again.text)) {
+      // Closed stdin exits gracefully instead of leaving the wizard in a loop.
+      console.log(`${C.dim}Exiting.${C.reset}`);
       return 0;
     }
   }
@@ -168,19 +168,16 @@ async function runWizard(opts: CliOptions): Promise<number> {
   return initExplicit({ ...opts, profile: profile.name }, profile, profile.providerId);
 }
 
-/** Resposta do usuário. `eof=true` = stdin fechado (pipe encerrado). */
+/** User response; `eof=true` means stdin was closed. */
 interface Answer {
   text: string;
   eof: boolean;
 }
 
-/** True depois que o stdin terminou — perguntas seguintes resolvem como EOF. */
+/** Once stdin ends, subsequent prompts resolve as EOF. */
 let stdinClosed = false;
 
-/**
- * Pergunta no terminal. Se o stdin terminar (pipe fechado), resolve com
- * eof=true em vez de ficar esperando — evita loop infinito no wizard.
- */
+/** Prompt in the terminal; resolve as EOF when stdin closes instead of hanging. */
 async function ask(prompt: string): Promise<Answer> {
   if (stdinClosed || stdin.readableEnded || stdin.destroyed) {
     stdinClosed = true;
@@ -196,8 +193,7 @@ async function ask(prompt: string): Promise<Answer> {
         if (eof) stdinClosed = true;
         resolve({ text: text.trim(), eof });
       };
-      // 'close' dispara quando o stdin acaba (EOF) — nesse caso a pergunta não
-      // recebe callback, então resolvemos manualmente.
+      // Readline may close without invoking the question callback at EOF.
       rl.once("close", () => finish("", true));
       rl.question(prompt).then(
         (answer) => finish(answer, false),

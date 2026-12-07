@@ -1,69 +1,64 @@
-// Diagnóstico e correção de chaves (`doctor --fix-keys`).
+// Key diagnostics and repair (`doctor --fix-keys`).
 //
-// A config permite sobrescrever a chave do provider por modelo
-// (`settings.apiKey: "{env:NVIDIA_KEY_X}"`). Quando a env não existe — nem em
-// process.env nem no ~/.zshrc — o doctor reporta "sem chave". Este módulo:
+// Configs can override the provider key per model with
+// (`settings.apiKey: "{env:NVIDIA_KEY_X}"`). This module reports and repairs
+// missing or empty variables in the process or persistent user environment:
 //
-//   envNameOf / keyState / keyResolves → estado de cada chave referenciada
-//   keyEntries                         → chaves do provider + overrides por modelo
-//   planEmptyKeys / declareEmptyKeys   → `export NOME=""` no ~/.zshrc (modo empty)
-//   formatKeyReport                    → mostra os NOMES das chaves (valor mascarado)
+//   envNameOf / keyState / keyResolves → state of each referenced key
+//   keyEntries                         → provider keys and per-model overrides
+//   planEmptyKeys / declareEmptyKeys   → plan and declare empty user variables
+//   formatKeyReport                    → show key names with masked values
 //
-// Regra de ouro: nenhum valor de chave é impresso — só o nome.
+// Never print key values; show names only.
 
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { clearZshrcCache, resolvePlaceholder, zshrcExportNames, zshrcValue } from "./env";
+import { persistUserEnv, resolvePlaceholder, userEnvLocation, userEnvNames, userEnvValue } from "./env";
 import { allCustomProfiles } from "./managed";
 import { allProfiles } from "./profile";
 import { C } from "./context";
 
-/** Estado de uma env referenciada pela config. */
-export type KeyState = "resolvida" | "vazia" | "ausente";
+/** State of an environment variable referenced by the config. */
+export type KeyState = "resolved" | "empty" | "missing";
 
 export interface KeyEntry {
-  /** "provider" = chave do bloco providers.<id> · "model" = override por modelo */
+  /** "provider" = providers.<id> key · "model" = per-model override. */
   scope: "provider" | "model";
-  /** id do modelo (vazio quando scope === "provider") */
+  /** Model ID; empty when scope is "provider". */
   id: string;
-  /** expressão crua da config: "{env:NOME}" ou literal */
+  /** Raw config expression: "{env:NAME}" or a literal. */
   raw: string;
-  /** nome da env quando raw é placeholder (undefined = literal) */
+  /** Environment variable name for a placeholder; undefined for a literal. */
   name?: string;
-  /** undefined = literal: o valor já está na config, não depende de env */
+  /** Undefined for a literal value already present in the config. */
   state?: KeyState;
 }
 
-/** Formato de provider aceito pelos diagnósticos (só o que é lido). */
+/** Provider fields used by key diagnostics. */
 export interface ProviderShape {
   settings?: Record<string, unknown>;
   models?: Record<string, { settings?: Record<string, string> }>;
 }
 
-/** "{env:NOME}" → "NOME"; qualquer outra expressão → undefined (literal). */
+/** Return the variable name in `{env:NAME}`, or undefined for a literal. */
 export function envNameOf(raw: string): string | undefined {
   const m = raw.match(/^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/);
   return m ? m[1] : undefined;
 }
 
 /**
- * Estado da env: "resolvida" (valor em process.env ou ~/.zshrc), "vazia"
- * (declarada, mas sem valor) ou "ausente" (nome nem existe).
+ * Environment state: "resolved", "empty" (declared without a value), or "missing".
  */
 export function keyState(name: string): KeyState {
-  const fromProcess = process.env[name];
-  if (fromProcess !== undefined && fromProcess.trim()) return "resolvida";
-  const declared = zshrcValue(name);
-  if (declared !== undefined && declared.trim()) return "resolvida";
-  if (declared !== undefined || fromProcess !== undefined) return "vazia";
-  return "ausente";
+  const value = userEnvValue(name);
+  if (value !== undefined && value.trim()) return "resolved";
+  if (value !== undefined || process.env[name] !== undefined) return "empty";
+  return "missing";
 }
 
-/** true = a expressão entrega uma chave utilizável (literal não-vazio ou env resolvida). */
+/** Return true when the expression resolves to a non-empty literal or environment value. */
 export function keyResolves(raw: string): boolean {
   const name = envNameOf(raw);
   if (!name) return raw.trim().length > 0;
-  return keyState(name) === "resolvida";
+  return keyState(name) === "resolved";
 }
 
 function entryOf(scope: KeyEntry["scope"], id: string, raw: string): KeyEntry {
@@ -71,135 +66,121 @@ function entryOf(scope: KeyEntry["scope"], id: string, raw: string): KeyEntry {
   return { scope, id, raw, name, state: name ? keyState(name) : undefined };
 }
 
-/** Chaves referenciadas pelo provider: a do bloco + os overrides por modelo. */
+/** Return the provider key and any per-model key overrides. */
 export function keyEntries(provider: ProviderShape | undefined, providerId: string): KeyEntry[] {
   const out: KeyEntry[] = [];
   const providerRaw = typeof provider?.settings?.apiKey === "string" ? provider.settings.apiKey : "";
   out.push(entryOf("provider", providerId, providerRaw));
   for (const [id, def] of Object.entries(provider?.models ?? {})) {
-    if (!def?.settings?.apiKey) continue; // sem override: herda a do provider
+    if (!def?.settings?.apiKey) continue; // No override; inherit the provider key.
     out.push(entryOf("model", id, def.settings.apiKey));
   }
   return out;
 }
 
-/** Valor resolvido de uma entrada (undefined quando não resolve). */
+/** Resolve a key entry, or return undefined when unavailable. */
 export function resolvedValue(entry: KeyEntry): string | undefined {
   if (!entry.raw.trim()) return undefined;
   return resolvePlaceholder(entry.raw);
 }
 
-/** nvapi-abc…wxyz — nunca mostra a chave inteira. */
+/** Mask a credential without displaying the entire value. */
 export function maskSecret(value: string): string {
   if (value.length <= 8) return "·".repeat(value.length);
   return `${value.slice(0, 6)}…${value.slice(-4)}`;
 }
 
-/** Caminho do ~/.zshrc (onde o usuário mantém as exports). */
-export function zshrcPath(): string {
-  return `${homedir()}/.zshrc`;
-}
-
 /**
- * Nomes de chave declarados no ~/.zshrc que o nimsync conhece (envs dos perfis
- * built-in/custom e os prefixos dedicados <PERFIL>_KEY_*), mais os nomes
- * referenciados pela config. Valores NUNCA são incluídos.
+ * Return known user environment variable names (built-in/custom profile keys,
+ * dedicated prefixes, and names referenced by the config). Never return values.
  */
-export function zshrcKeyNames(extra: string[] = []): string[] {
+export function userEnvKeyNames(extra: string[] = []): string[] {
   const profiles = [...allProfiles(), ...allCustomProfiles()];
   const known = new Set(profiles.flatMap((p) => p.envKeys));
   const prefixes = profiles.map((p) => p.dedicatedKeyPrefix);
-  const names = new Set(zshrcExportNames().filter((n) => known.has(n) || prefixes.some((p) => n.startsWith(p))));
+  const names = new Set(userEnvNames().filter((n) => known.has(n) || prefixes.some((p) => n.startsWith(p))));
   for (const n of extra) names.add(n);
   return [...names].sort();
 }
 
 export interface EmptyKeyPlan {
   name: string;
-  action: "declarar" | "ja-vazia" | "ja-definida";
+  action: "declare" | "already-empty" | "already-set";
 }
 
-/** Plano do modo `--fix-keys empty`: o que aconteceria com cada nome. */
+/** Describe the action `--fix-keys empty` would take for each name. */
 export function planEmptyKeys(names: string[]): EmptyKeyPlan[] {
   return names.map((name) => {
     const state = keyState(name);
-    return { name, action: state === "ausente" ? "declarar" : state === "vazia" ? "ja-vazia" : "ja-definida" };
+    return { name, action: state === "missing" ? "declare" : state === "empty" ? "already-empty" : "already-set" };
   });
 }
 
-export interface ZshrcDeclareResult {
+export interface UserEnvDeclareResult {
   path: string;
   added: string[];
   skipped: string[];
 }
 
 /**
- * Declara `export NOME=""` no ~/.zshrc para cada nome ausente (modo empty).
- * Idempotente: nome já declarado (vazio ou com valor) não é reescrito, e o
- * arquivo é criado se não existir. Nenhum valor é inventado — só o nome.
+ * Declare empty user environment variables for missing names.
+ * Idempotent: existing variables are not overwritten.
  */
-export function declareEmptyKeys(names: string[]): ZshrcDeclareResult {
-  const path = zshrcPath();
+export function declareEmptyKeys(names: string[]): UserEnvDeclareResult {
+  const path = userEnvLocation();
   const plan = planEmptyKeys(names);
-  const added = plan.filter((p) => p.action === "declarar").map((p) => p.name);
-  const skipped = plan.filter((p) => p.action !== "declarar").map((p) => p.name);
+  const added = plan.filter((p) => p.action === "declare").map((p) => p.name);
+  const skipped = plan.filter((p) => p.action !== "declare").map((p) => p.name);
   if (added.length === 0) return { path, added, skipped };
 
-  const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
-  const stamp = new Date().toISOString().slice(0, 10);
-  const header = `# nimsync: chaves declaradas — preencha os valores (${stamp})`;
-  const lines = added.map((n) => `export ${n}=""`).join("\n");
-  const lead = existing === "" ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-  appendFileSync(path, `${lead}${header}\n${lines}\n`);
-  clearZshrcCache(); // o diagnóstico seguinte precisa ver as exports novas
+  persistUserEnv(Object.fromEntries(added.map((name) => [name, ""])));
   return { path, added, skipped };
 }
 
 const STATE_LABEL: Record<KeyState, string> = {
-  resolvida: "resolvida",
-  vazia: "vazia",
-  ausente: "ausente",
+  resolved: "resolved",
+  empty: "empty",
+  missing: "missing",
 };
 
 const STATE_COLOR: Record<KeyState, string> = {
-  resolvida: C.green,
-  vazia: C.yellow,
-  ausente: C.red,
+  resolved: C.green,
+  empty: C.yellow,
+  missing: C.red,
 };
 
-const MARK: Record<KeyState, string> = { resolvida: "✓", vazia: "~", ausente: "✗" };
+const MARK: Record<KeyState, string> = { resolved: "✓", empty: "~", missing: "✗" };
 
 /**
- * Relatório das chaves: as referenciadas pela config (com estado) e os nomes
- * conhecidos declarados no ~/.zshrc — o usuário precisa saber QUAIS são.
+ * Format referenced keys with their state and known user environment variable names.
  */
-export function formatKeyReport(entries: KeyEntry[], zshrcNames: string[]): string[] {
+export function formatKeyReport(entries: KeyEntry[], environmentNames: string[]): string[] {
   const out: string[] = [];
   const rows = entries.map((e) => ({
     label: e.scope === "provider" ? `provider (${e.id})` : e.id,
-    raw: e.raw || "(sem settings.apiKey)",
+    raw: e.raw || "(no settings.apiKey)",
     name: e.name,
     state: e.state,
   }));
   const width = Math.max(...rows.map((r) => r.label.length), 8);
-  out.push(`${C.bold}chaves${C.reset} (estado · nome · valor mascarado)`);
+  out.push(`${C.bold}Keys${C.reset} (state · name · masked value)`);
   for (const r of rows) {
     if (r.state) {
       const state = r.state!;
-      const value = state === "resolvida" ? ` ${C.dim}${maskSecret(resolvePlaceholder(r.raw) ?? "")}${C.reset}` : "";
+      const value = state === "resolved" ? ` ${C.dim}${maskSecret(resolvePlaceholder(r.raw) ?? "")}${C.reset}` : "";
       out.push(
         `  ${r.label.padEnd(width)}  ${STATE_COLOR[state]}${MARK[state]} ${STATE_LABEL[state].padEnd(9)}${C.reset} ${C.cyan}${r.name}${C.reset}${value}`
       );
     } else {
-      // literal: o valor está na config; não depende de env
-      out.push(`  ${r.label.padEnd(width)}  ${C.dim}· literal na config${C.reset}`);
+      // Literal value is already in the config and does not use an environment variable.
+      out.push(`  ${r.label.padEnd(width)}  ${C.dim}· literal in config${C.reset}`);
     }
   }
-  if (zshrcNames.length > 0) {
-    out.push(`${C.dim}  nomes no ${zshrcPath()}:${C.reset}`);
-    for (const n of zshrcNames) out.push(`    ${C.dim}· ${n}${C.reset}`);
+  if (environmentNames.length > 0) {
+    out.push(`${C.dim}  Names in ${userEnvLocation()}:${C.reset}`);
+    for (const n of environmentNames) out.push(`    ${C.dim}· ${n}${C.reset}`);
   } else {
-    out.push(`  ${C.dim}nenhum nome de chave conhecido no ${zshrcPath()}${C.reset}`);
+    out.push(`  ${C.dim}No known key names in ${userEnvLocation()}${C.reset}`);
   }
   return out;
 }

@@ -1,19 +1,18 @@
-// Resolução slug do site → ID real da API, por sondagem de variantes, com cache.
+// Resolve site slugs to API IDs by probing variants and caching the result.
 //
-// O site usa slugs inconsistentes ("glm-5-3-flash", "kimi-k3_1-pro") onde a API
-// usa pontos ("glm-5.3-flash"). Não há transformação determinística, então:
-//   1. se o modelo está no models.dev, o ID canônico vem de lá (grátis)
-//   2. senão, sondamos variantes do slug até uma responder (cache 24h p/ veredicto,
-//      permanente para o mapa resolvido; "inconclusive" cacheia só 1h)
+// Site slugs may use inconsistent separators ("glm-5-3-flash", "kimi-k3_1-pro")
+// while API IDs use dots ("glm-5.3-flash"). There is no deterministic mapping:
+//   1. Use the canonical models.dev ID when available.
+//   2. Otherwise probe slug variants (24-hour verdict cache, one-hour inconclusive cache).
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { normKey } from "../core/normalize";
 import { NVIDIA_PROFILE, type ProviderProfile } from "../core/profile";
+import { nimsyncCacheDir, slugMapFilePath } from "../core/paths";
 import { probeChatModel as probeOpenAICompatible } from "./nim-api";
 const TTL_ALIVE = 24 * 60 * 60 * 1000;   // 24h
 const TTL_INCONCLUSIVE = 1 * 60 * 60 * 1000; // 1h
-const TTL_GONE = 7 * 24 * 60 * 60 * 1000;    // 7d (404/410 é estável)
+const TTL_GONE = 7 * 24 * 60 * 60 * 1000;    // 7d (404/410 is stable).
 
 export type ProbeVerdict = "alive" | "alive-paid" | "alive-quota" | "gone" | "inconclusive";
 
@@ -23,15 +22,11 @@ interface SlugMapEntry {
   probedAt: number;
 }
 
-function cachePath(): string {
-  return `${homedir()}/.cache/nimsync/slugmap.json`;
-}
-
-type SlugMap = Record<string, SlugMapEntry>; // chave: normKey(slug)
+type SlugMap = Record<string, SlugMapEntry>; // Key: normKey(slug).
 
 function load(): SlugMap {
   try {
-    return JSON.parse(readFileSync(cachePath(), "utf8")) as SlugMap;
+    return JSON.parse(readFileSync(slugMapFilePath(), "utf8")) as SlugMap;
   } catch {
     return {};
   }
@@ -39,10 +34,10 @@ function load(): SlugMap {
 
 function save(map: SlugMap): void {
   try {
-    mkdirSync(`${homedir()}/.cache/nimsync`, { recursive: true });
-    writeFileSync(cachePath(), JSON.stringify(map, null, 1));
+    mkdirSync(nimsyncCacheDir(), { recursive: true });
+    writeFileSync(slugMapFilePath(), JSON.stringify(map, null, 1));
   } catch {
-    // best-effort
+    // Best effort.
   }
 }
 
@@ -57,7 +52,7 @@ export function clearSlugMap(): void {
   save({});
 }
 
-/** Variantes de ID a tentar para um slug, em ordem. */
+/** Return candidate API IDs for a slug, in probe order. */
 export function idVariants(publisher: string, slug: string): string[] {
   const variants = [`${publisher}/${slug}`];
   if (slug.includes("_")) variants.push(`${publisher}/${slug.replaceAll("_", ".")}`);
@@ -75,14 +70,14 @@ export async function probeChatModel(
 }
 
 export interface ResolveResult {
-  apiId?: string;   // ID vivo confirmado
+  apiId?: string;   // Confirmed active API ID.
   verdict: ProbeVerdict;
-  probed: boolean;  // false quando veio do cache
+  probed: boolean;  // False when loaded from cache.
 }
 
 /**
- * Resolve o ID vivo de um slug: consulta o cache; se expirado/ausente,
- * testa variantes em paralelo limitado e grava o resultado.
+ * Resolve a slug: use a cached result when valid, otherwise probe variants
+ * sequentially and persist the result.
  */
 export async function resolveSlugId(
   publisher: string,
@@ -106,14 +101,14 @@ export async function resolveSlugId(
     }
   }
   if (opts.knownId) {
-    // ID canônico do models.dev: confia sem sondar (a vida/morte de CONFIGURADOS
-    // é verificada em outro fluxo)
+    // Trust a canonical models.dev ID without probing here; configured models
+    // are checked in another flow.
     return { apiId: opts.knownId, verdict: "alive", probed: false };
   }
   const variants = idVariants(publisher, slug);
   let verdict: ProbeVerdict = "inconclusive";
   let apiId: string | undefined;
-  // sequencial: o primeiro "alive" encerra; 404s são instantâneos
+  // Stop on the first active response; 404s are quick.
   for (const v of variants) {
     const r = await probeChatModel(apiKey, v, opts.timeoutMs ?? 20_000, opts.profile);
     if (r === "alive" || r === "alive-paid" || r === "alive-quota") {
@@ -124,8 +119,7 @@ export async function resolveSlugId(
     if (r === "gone") {
       verdict = "gone";
       apiId = v;
-      // continua? não: 404 no primeira variante não significa que a próxima falha...
-      // na prática todas derivam do mesmo slug; 404 = rota não existe
+      // Stop after 404: variants derive from the same slug, so the route is absent.
       break;
     }
   }

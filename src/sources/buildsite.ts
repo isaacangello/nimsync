@@ -1,16 +1,15 @@
-// Fonte 3 (deprecação): listagem build.nvidia.com/models?page=N
+// Source 3 (deprecation): build.nvidia.com/models?page=N catalog.
 //
-// O site varia a resposta conforme o browser/UA (o usuário observa comportamentos
-// estranhos fora do Chrome), então este scraper é defensivo em três camadas:
-//   1. parse do HTML SSR com regex tolerante (h3 com ou sem atributos)
-//   2. retry com UA alternativo (Firefox -> Chrome) quando a página não parseia
-//   3. fallback: extração de slugs direto do payload RSC (self.__next_f), que
-//      existe independente do SSR — perde apenas os badges, nunca a lista
-// E NUNCA cacheia resultado vazio (evita venenar o cache por 6h).
+// The site varies responses by browser/user agent, so use a defensive scraper:
+//   1. Parse server-rendered HTML with tolerant regexes.
+//   2. Retry with Chrome when Firefox markup cannot be parsed.
+//   3. Fall back to slugs in the RSC payload (self.__next_f); only badges may be missing.
+// Never cache an empty result, to avoid poisoning the six-hour cache.
 
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { join } from "node:path";
 import { normKey } from "../core/normalize";
+import { nimsyncCacheDir } from "../core/paths";
 import type { SiteModel } from "../types";
 
 const UA_FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
@@ -22,7 +21,7 @@ const MAX_PAGES = 10;
 const RESERVED = new Set(["models", "search", "about", "docs", "blog", "login", "signup", "account"]);
 
 function cachePath(): string {
-  return `${homedir()}/.cache/nimsync/site.json`;
+  return join(nimsyncCacheDir(), "site.json");
 }
 
 // --- parsers -------------------------------------------------------------
@@ -50,11 +49,11 @@ function parseCards(html: string): SiteModel[] {
   for (let i = 0; i < h3s.length; i++) {
     const h3 = h3s[i];
     const prevIndex = i === 0 ? -1 : h3s[i - 1].index;
-    // janela ANTES do h3: cabeçalho do card (publisher + badges)
+    // The card header (publisher and badges) is before the h3.
     const beforeStart = prevIndex < 0 ? Math.max(0, h3.index - 1200) : prevIndex;
     const before = html.slice(beforeStart, h3.index);
     const own = badges.filter((b) => b.index > beforeStart && b.index < h3.index).pop();
-    // descrição: span "line-clamp-2" logo APÓS o </h3> do card
+    // The card description is in the line-clamp-2 span after </h3>.
     const after = html.slice(h3.index, i + 1 < h3s.length ? h3s[i + 1].index : h3.index + 3000);
     const descMatch = after.match(DESC_RE);
     const [publisher, slug] = h3.path.split("/");
@@ -73,7 +72,7 @@ function parseCards(html: string): SiteModel[] {
   return cards;
 }
 
-/** Fallback: desescapa o payload RSC e extrai pares publisher/slug (sem badges). */
+/** Fallback: unescape the RSC payload and extract publisher/slug pairs without badges. */
 function parseFromRsc(html: string): SiteModel[] {
   const unescaped = html.replaceAll('\\"', '"').replaceAll("\\/", "/");
   const seen = new Map<string, SiteModel>();
@@ -87,7 +86,7 @@ function parseFromRsc(html: string): SiteModel[] {
   return [...seen.values()];
 }
 
-// --- rede ----------------------------------------------------------------
+// --- network -------------------------------------------------------------
 
 async function fetchRaw(page: number, ua: string): Promise<string> {
   const res = await fetch(`https://build.nvidia.com/models?page=${page}`, {
@@ -98,7 +97,7 @@ async function fetchRaw(page: number, ua: string): Promise<string> {
   return res.text();
 }
 
-/** Busca uma página tentando Firefox e, se não parsear, Chrome; por último RSC. */
+/** Fetch a page with Firefox, retry with Chrome, then fall back to RSC parsing. */
 async function fetchPage(page: number): Promise<SiteModel[]> {
   const html = await fetchRaw(page, UA_FIREFOX);
   const cards = parseCards(html);
@@ -121,17 +120,17 @@ async function fetchFresh(): Promise<{ cards: SiteModel[]; degraded: boolean }> 
         novos++;
       }
     }
-    if (novos === 0) break; // página repetida/sem cards: fim da listagem
+    if (novos === 0) break; // Repeated page or no cards: end of catalog.
   }
-  // degradação: se algum card veio só do fallback RSC, ele não tem badge/nome
+  // RSC fallback entries may not have a badge or name.
   degraded = [...all.values()].some((c) => c.name === undefined && c.deprecationDays === undefined);
   const cards = [...all.values()].sort((a, b) => a.url.localeCompare(b.url));
   if (cards.length > 0) {
     try {
-      mkdirSync(`${homedir()}/.cache/nimsync`, { recursive: true });
+      mkdirSync(nimsyncCacheDir(), { recursive: true });
       await Bun.write(cachePath(), JSON.stringify({ fetchedAt: Date.now(), cards, degraded }));
     } catch {
-      // cache best-effort
+      // Best-effort cache write.
     }
   }
   return { cards, degraded };
@@ -151,13 +150,13 @@ export async function fetchSiteCards(
         return { cards: cached.cards, degraded: Boolean(cached.degraded) };
       }
     } catch {
-      // sem cache: busca
+      // No usable cache; fetch fresh data.
     }
   }
   return fetchFresh();
 }
 
-/** Mapa normKey("publisher/slug") -> card, para casar com modelIDs da API. */
+/** Map normKey("publisher/slug") to a card to match API model IDs. */
 export function siteIndex(cards: SiteModel[]): Map<string, SiteModel> {
   const map = new Map<string, SiteModel>();
   for (const c of cards) map.set(normKey(`${c.publisher}/${c.slug}`), c);

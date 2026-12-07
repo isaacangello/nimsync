@@ -1,4 +1,4 @@
-**[Português (BR)](README.pt-BR.md)** · **[Changelog](CHANGELOG.md)** · **[Changelog em português](CHANGELOG.pt-BR.md)**
+**[Changelog](CHANGELOG.md)**
 
 # nimsync
 
@@ -19,22 +19,40 @@ paru -S nimsync-bin
 # or: yay -S nimsync-bin
 ```
 
-### From npm (requires Bun)
+### Native Windows
+
+1. Install Bun using the [official Windows instructions](https://bun.sh/docs/installation).
+2. Install the CLI from PowerShell:
+
+```powershell
+npm install -g nimsync-cli
+# or: bun add -g nimsync-cli
+nimsync --version
+nimsync-stats --help
+```
+
+The CLI runs directly on Windows; it does not require WSL, Bash, `gh`, `jq`, or `curl`.
+
+### From npm or Bun (requires Bun)
 
 ```bash
 npm install -g nimsync-cli
+# or
+bun add -g nimsync-cli
 nimsync --version
 nimsync-stats --help
 ```
 
 > The npm package is `nimsync-cli` (the `nimsync` name is taken by another package); the installed command is still `nimsync`.
 
-### From source
+### From source (Linux)
 
 ```bash
 bun install
 ln -sf "$(pwd)/src/index.ts" ~/.local/bin/nimsync   # global command
 ```
+
+On Windows, run from the checkout with `bun src/index.ts <command>`.
 
 ## Providers
 
@@ -75,12 +93,37 @@ ln -sf "$(pwd)/src/index.ts" ~/.local/bin/nimsync   # global command
 | `nimsync list` | Shows configured model provenance and markers | no |
 | `nimsync doctor` | Minimal request per configured model (key, latency, route/alias); each model's line prints as soon as it answers | no |
 | `nimsync doctor --fix-keys nvidia` | Models without a key fall back to the provider's default key (the per-model override is removed) | yes, with backup |
-| `nimsync doctor --fix-keys empty` | Declares the missing key names as empty exports in `~/.zshrc` (you fill in the values) | yes (`~/.zshrc`) |
+| `nimsync doctor --fix-keys empty` | Declares missing key names as empty persistent user environment variables | yes |
+| `nimsync export <file>` | Exports providers and nimsync state without credential values | no |
+| `nimsync export <file> --include-secrets` | Exports credentials in an authenticated, password-protected payload | no |
+| `nimsync import <file>` | Previews, validates, and merges an exported package with backups | yes, after confirmation |
 | `nimsync-stats` | GitHub release downloads, repository stars/forks, and AUR adoption metrics | no |
 
 Flags: `--profile <nvidia|google|groq|openrouter|aihubmix|custom>` · `--config <path>` · `--provider <id>` · `--refresh` · `--include-paid` · `--json` · `--dry-run` · `--yes` · `--all` · `--no-probe` · `--allow-lower` · `--timeout-ms <n>` · `--backup <id>` · `--latest` · `--list` · `--fix-keys <nvidia\|empty>`. The default profile is `nvidia`; `--provider <id>` also infers the profile automatically.
 
 > `--json` always prints the **plan** and never writes; use `--yes` to apply without the interactive prompt.
+
+### Portable configuration transfer
+
+Export the managed provider blocks, nimsync provenance, and registered custom profiles. Disposable catalog caches are excluded. OpenCode settings unrelated to those providers are never exported or replaced.
+
+```bash
+nimsync export nimsync-transfer.json
+nimsync import nimsync-transfer.json --dry-run
+nimsync import nimsync-transfer.json
+```
+
+The default export is credential-safe: environment references such as `{env:GOOGLE_API_KEY}` are preserved, while literal credential values are removed and replaced with generated environment references. The command lists the variable names to configure on the destination; credential values are never written to the package or printed.
+
+For convenience, `--include-secrets` asks for explicit risk acceptance and an encryption password entered without terminal echo. Credentials are protected with `scrypt` and authenticated `AES-256-GCM`; the password is never accepted as a command-line argument. **You are responsible for protecting the archive and password. Use encrypted export at your own risk.** Anyone with both can recover the credentials. Do not send them together or store them in an untrusted location.
+
+Import validates and previews the package before writing, merges provider blocks plus nimsync state, preserves unrelated OpenCode settings and destination-only profiles, and backs up each changed file. When the package contains encrypted credentials, import asks for the password after confirmation and saves the values in the destination user's persistent environment while keeping `{env:NAME}` references in the config. Existing variables with matching names are replaced. Environment variables are not encrypted storage; restart terminals and applications to load updated values. A safe export requires you to configure its listed variables manually.
+
+The default OpenCode config is `~/.config/opencode/opencode.jsonc` on Linux and under the Windows user profile using the same `.config/opencode/opencode.jsonc` layout. `--config <path>` overrides it. Config, state, and cache paths honor `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME`; disposable caches are not exported or imported.
+
+### User environment variables
+
+Provider keys are read from the process environment. On Windows, add keys through **Edit environment variables for your account**; new terminals and OpenCode processes may need to be restarted to inherit changes. On Linux, nimsync continues to read exported variables from `~/.zshrc`. Never put literal keys in shared configs or command history.
 
 ### Getting started (free first)
 
@@ -91,7 +134,7 @@ nimsync check           # report for every configured provider (read-only)
 nimsync update --provider google --yes --all
 ```
 
-The wizard never writes before you have a key: it lists the free providers, shows where to create the key, and tells you exactly which `export` line to add to `~/.zshrc`.
+The wizard never writes before you have a key: it lists free providers, shows where to create one, and explains how to set it in the persistent user environment on Windows or in `~/.zshrc` on Linux.
 
 ### Per-provider setup
 
@@ -101,6 +144,8 @@ nimsync init --profile google
 nimsync check --provider google --refresh
 nimsync update --provider google --yes --all
 ```
+
+The `export` example is for Linux. On Windows, add `GOOGLE_API_KEY` through **Edit environment variables for your account**, then open a new terminal before running nimsync.
 
 Generated blocks respect each provider's native package:
 
@@ -124,9 +169,9 @@ Paid candidates are tagged `[$]`. Freemium providers never mix paid routes into 
 
 ```bash
 nimsync init --profile custom \
-  --provider meugateway \
-  --base-url https://meugateway.example/v1 \
-  --key-env MEUGATEWAY_API_KEY \
+  --provider mygateway \
+  --base-url https://mygateway.example/v1 \
+  --key-env MYGATEWAY_API_KEY \
   --marker " ·GW"
 ```
 
@@ -162,27 +207,27 @@ Rules baked into these commands:
 - `remove` never touches models you did not name; models outside the provenance registry are flagged as *manual* before removal.
 - `refresh-meta` only ever touches `limit.context`, `limit.output` and `variants`. Manual renames and per-model `settings` (credentials) are left alone, and limits are only **raised** unless you pass `--allow-lower`.
 - `restore` validates that the backup parses and has a `providers` key; if anything is off, the current state is put back.
-- `uninstall` never touches your API key in `~/.zshrc` — that stays yours.
+- `uninstall` never touches your API key in the persistent user environment — that stays yours.
 
 ### Missing keys (`doctor --fix-keys`)
 
-A model can override the provider key with its own `settings.apiKey` (e.g. `{env:NVIDIA_KEY_GLM_53_FLASH}`). When that env var does not exist — neither in `process.env` nor in `~/.zshrc` — `doctor` reports it as `sem chave` (missing) or `vazia` (declared but empty) instead of failing with a generic error. Two ways out:
+A model can override the provider key with its own `settings.apiKey` (e.g. `{env:NVIDIA_KEY_GLM_53_FLASH}`). When that environment variable is unavailable, `doctor` reports it as missing or declared-but-empty instead of failing with a generic error. Two fixes are available:
 
 ```bash
-nimsync doctor --fix-keys nvidia   # the model falls back to the provider's default key:
-                                   # the unresolved per-model override is removed (config backup first)
-nimsync doctor --fix-keys empty    # declares `export NAME=""` in ~/.zshrc for every missing
-                                   # key name — you fill in the values yourself
+nimsync doctor --fix-keys nvidia   # the model falls back to the provider's default key;
+                                   # its unresolved per-model override is removed (backup first)
+nimsync doctor --fix-keys empty    # declares missing names as empty user environment variables;
+                                   # set their values yourself
 ```
 
-Both modes print the plan before touching anything (`--dry-run` to check it, `--yes` to skip the prompt), then re-test the affected models. After a fix, doctor lists the key **names** with their state and the ones already declared in `~/.zshrc` — values are always masked (`nvapi-…LEK3`), never printed in full.
+Both modes print the plan before changing anything (`--dry-run` to check it, `--yes` to skip the prompt), then re-test affected models. After a fix, doctor lists key **names** and their state; values are always masked (`nvapi-…LEK3`) and never printed in full.
 
 - `nvidia` is the quick fix when the provider key works: any per-model override pointing at a missing env is dropped and the model inherits the provider key (`NVIDIA_API_KEY` for NVIDIA). If the provider key itself is missing, `empty` is suggested instead — removing the override would not help.
-- `empty` only appends names that do not exist yet: nothing is overwritten and no value is invented. Fill them in and reload with `source ~/.zshrc` (or restart the OpenCode daemon, which resolves `{env:...}` at startup).
+- `empty` only declares names that do not exist yet: nothing is overwritten and no value is invented. Set the values in the Windows user environment or `~/.zshrc` on Linux, then restart terminals and OpenCode so they inherit the changes.
 
 ### Adoption and download statistics
 
-Run `nimsync-stats` for a report of GitHub release downloads (total and per asset), repository stars/forks, and AUR votes/popularity/out-of-date status. Use `nimsync-stats --watch` to refresh every 60 seconds. This command requires `gh` (GitHub CLI), `jq`, and `curl`.
+Run `nimsync-stats` for GitHub release downloads (total and per asset), repository stars/forks, and AUR votes/popularity/out-of-date status. Use `nimsync-stats --watch` to refresh every 60 seconds. The command uses Bun's built-in HTTP client and does not require Bash, GitHub CLI, `jq`, or `curl`.
 
 From a source checkout, you can also run `bun run stats`.
 
@@ -210,7 +255,7 @@ See `nimsync-stats` above.
 
 ## Safety guarantees
 
-- Backup `opencode.jsonc.bak-nimsync-<timestamp>` before every write.
+- Back up `opencode.jsonc` before every config write; import also backs up changed nimsync state files before writing.
 - Surgical JSONC edits: **your comments are preserved**.
 - Change validation with **automatic rollback** from the backup if validation fails.
 - `init` is idempotent and never overwrites an existing provider.
@@ -218,13 +263,14 @@ See `nimsync-stats` above.
 - Probe before removal: a model that still responds is not removed.
 - Timeouts and rate limits never remove anything.
 - `restore` is itself reversible: the current state is backed up before the old file is put back.
+- `import` backs up every changed config/state file before merging providers and nimsync state; validation or write failures roll file changes back.
 - `uninstall` removes the provider block, its provenance and (for custom profiles) the registration — never your API key.
-- `doctor --fix-keys` only ever removes a per-model `settings.apiKey` (the model then uses the provider key) or appends empty `export NAME=""` lines to `~/.zshrc` — it never invents, overwrites or prints a key value.
+- `doctor --fix-keys` only removes a per-model `settings.apiKey` override or declares an empty user environment variable; it never invents, overwrites or prints a key value.
 - Per-provider provenance in `~/.local/state/nimsync/managed.json` (`aihubmix:<id>`; legacy NVIDIA entries remain unprefixed; custom providers use `custom:<provider-id>:<id>`); custom profiles in `~/.local/state/nimsync/profiles.json`.
 
 ## Releases and versioning
 
-See the [changelog](CHANGELOG.md) ([versão em português](CHANGELOG.pt-BR.md)).
+See the [changelog](CHANGELOG.md).
 
 [SemVer 2.0.0](https://semver.org/) — MAJOR breaks the interface, MINOR adds features, PATCH fixes bugs. Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
@@ -234,6 +280,8 @@ bun run release minor   # 0.1.0 -> 0.2.0
 ```
 
 Every `v*.*.*` tag also triggers `.github/workflows/publish-npm.yml`. The workflow installs dependencies, validates the code and tag version, inspects the package, and publishes it to npm with provenance using the repository's `NPM_TOKEN` secret. The tag and `package.json` versions must match.
+
+The release script builds versioned Linux x64/arm64 binaries and a Windows x64 `.exe`, then publishes checksums with the GitHub Release. CI runs tests, typecheck, command smoke checks, and native artifact builds on Linux and Windows; npm is published only once.
 
 ## Development
 
@@ -257,7 +305,7 @@ Engineering notes:
 - [x] AUR package (`nimsync-bin`, binaries from GitHub Releases)
 - [x] Multi-provider manager (free first: Google AI Studio, Groq, OpenRouter, custom gateways)
 - [x] Full CRUD by ID (`add`, `remove`, `refresh-meta`, `restore`/`reset`, `uninstall`)
-- [ ] GitHub Actions for automated releases on tag push
+- [x] GitHub Actions validation on Linux and Windows with single-job npm publishing
 - [ ] Weekly systemd timer with pending-change notifications
 
 ## License

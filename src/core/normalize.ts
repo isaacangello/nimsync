@@ -1,6 +1,6 @@
-// Normalização de IDs: slugs do site usam traços/underscores, IDs da API usam pontos.
-// "z-ai/glm-5-3-flash" (site) ≡ "z-ai/glm-5.3-flash" (API) ≡ "z-ai/glm5_3-flash"?
-// Chave canônica: lowercase + remoção de [-._] em cada segmento -> sempre comparável.
+// Normalize model IDs: site slugs use hyphens/underscores, while API IDs use dots.
+// "z-ai/glm-5-3-flash" (site) and "z-ai/glm-5.3-flash" (API) are equivalent.
+// Canonical key: lowercase and remove [-._] from each segment.
 
 export function normKey(id: string): string {
   return id

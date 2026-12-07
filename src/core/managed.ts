@@ -1,42 +1,36 @@
-// Proveniência: quais modelos o nimsync adicionou/gerencia.
+// Provenance: models added or managed by nimsync.
 //
-// Estado em ~/.local/state/nimsync/managed.json (XDG_STATE_HOME) — e não no
-// opencode.jsonc nem no cache. Entradas NVIDIA legadas continuam sem prefixo;
-// AIHubMix usa "aihubmix:<model-id>", evitando colisões entre providers.
+// State in XDG_STATE_HOME/nimsync/managed.json (or ~/.local/state) — not in
+// opencode.jsonc or the cache. Legacy NVIDIA entries remain unprefixed; AIHubMix
+// uses "aihubmix:<model-id>" to avoid collisions between providers.
 //
-// Cada entrada guarda o nome BASE (sem marcador). Se o usuário renomear na mão,
-// a sincronização de nomes respeita e não reescreve.
+// Each entry stores the base name without a marker. Manual renames are respected.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { version as VERSION } from "../../package.json";
 import { NVIDIA_PROFILE, customProfileFromDef, type CustomProfileDef, type ProviderProfile } from "./profile";
 import { normKey } from "./normalize";
+import { managedFilePath, nimsyncStateDir, profilesFilePath } from "./paths";
 
-/** Marcador NVIDIA legado; novos códigos devem usar cfg.profile.marker. */
+/** Legacy NVIDIA marker; new code should use cfg.profile.marker. */
 export const NAME_MARKER = NVIDIA_PROFILE.marker;
 
 export interface ManagedEntry {
-  /** Nome BASE de exibição (sem o marcador). */
+  /** Base display name, without the marker. */
   name: string;
-  /** ISO date da adição/migração. */
+  /** ISO timestamp when added or migrated. */
   addedAt: string;
-  /** Versão do nimsync que escreveu. */
+  /** nimsync version that wrote the entry. */
   version: string;
-  /** Como virou gerenciado. */
+  /** How the model became managed. */
   via: "add" | "migration";
 }
 
 type ManagedMap = Record<string, ManagedEntry>;
 
-function statePath(): string {
-  const stateHome = process.env.XDG_STATE_HOME || `${homedir()}/.local/state`;
-  return `${stateHome}/nimsync/managed.json`;
-}
-
 function load(): ManagedMap {
   try {
-    return JSON.parse(readFileSync(statePath(), "utf8")) as ManagedMap;
+    return JSON.parse(readFileSync(managedFilePath(), "utf8")) as ManagedMap;
   } catch {
     return {};
   }
@@ -44,20 +38,18 @@ function load(): ManagedMap {
 
 function save(map: ManagedMap): void {
   try {
-    const stateHome = process.env.XDG_STATE_HOME || `${homedir()}/.local/state`;
-    mkdirSync(`${stateHome}/nimsync`, { recursive: true });
-    writeFileSync(statePath(), JSON.stringify(map, null, 1));
+    mkdirSync(nimsyncStateDir(), { recursive: true });
+    writeFileSync(managedFilePath(), JSON.stringify(map, null, 1));
   } catch {
-    // best-effort: proveniência nunca deve quebrar o comando principal
+    // Best effort: provenance should never break the main command.
   }
 }
 
 /**
- * Namespace da proveniência por perfil.
- * - null (NVIDIA legado): a chave é o próprio id do modelo
- * - built-ins: "<nome>:<id>" (ex.: "aihubmix:gpt-4o-mini")
- * - custom: "custom:<provider-id>:<id>" — cada endpoint custom tem o seu
- *   namespace, senão dois gateways diferentes colidiria no mesmo registro.
+ * Scope provenance by profile:
+ * - null (legacy NVIDIA): the key is the model ID
+ * - built-ins: "<name>:<id>" (e.g. "aihubmix:gpt-4o-mini")
+ * - custom: "custom:<provider-id>:<id>" so separate gateways cannot collide.
  */
 function managedPrefix(profile: ProviderProfile): string | null {
   if (profile.name === "nvidia") return null;
@@ -78,12 +70,12 @@ export function managedEntry(id: string, profile: ProviderProfile = NVIDIA_PROFI
   return load()[managedKey(id, profile)];
 }
 
-/** Entradas do perfil, sempre com o model-id sem o namespace no resultado. */
+/** Return profile entries with the namespace removed from each model ID. */
 export function allManaged(profile: ProviderProfile = NVIDIA_PROFILE): Array<[string, ManagedEntry]> {
   const prefix = managedPrefix(profile);
   const entries = Object.entries(load());
   if (prefix === null) {
-    // NVIDIA legado: chaves sem prefixo "nome:"
+    // Legacy NVIDIA entries have no "name:" prefix.
     return entries
       .filter(([id]) => !/^[a-z0-9]+:/i.test(id))
       .map(([id, entry]): [string, ManagedEntry] => [id, entry])
@@ -96,15 +88,14 @@ export function allManaged(profile: ProviderProfile = NVIDIA_PROFILE): Array<[st
 }
 
 /**
- * IDs gerenciados do perfil, já normalizados (k3_1-pro ≡ k3.1-pro).
- * A comparação normalizada é a mesma usada em toda a lógica de diff — evita
- * que o mesmo modelo apareça como "gerenciado" num comando e "manual" noutro.
+ * Return normalized managed IDs (k3_1-pro ≡ k3.1-pro), matching diff logic so
+ * the same model is not reported as managed in one command and manual in another.
  */
 export function managedIdSet(profile: ProviderProfile = NVIDIA_PROFILE): Set<string> {
   return new Set(allManaged(profile).map(([id]) => normKey(id)));
 }
 
-/** managedIdSet + nome base da entrada, para exibir a proveniência. */
+/** Map normalized IDs to their provenance entry and base display name. */
 export function managedByNormKey(
   profile: ProviderProfile = NVIDIA_PROFILE
 ): Map<string, { id: string; entry: ManagedEntry }> {
@@ -113,7 +104,7 @@ export function managedByNormKey(
   return out;
 }
 
-/** Registra/atualiza a entrada de um modelo gerenciado. */
+/** Record or update provenance for a managed model. */
 export function recordManaged(
   id: string,
   name: string,
@@ -142,8 +133,8 @@ export function unrecordManaged(id: string, profile: ProviderProfile = NVIDIA_PR
 }
 
 /**
- * Apaga TODAS as entradas de um perfil (usado pelo uninstall de provider).
- * Entradas de outros providers não são tocadas.
+ * Clear every entry for a profile (used by provider uninstall).
+ * Entries belonging to other providers are preserved.
  */
 export function clearManaged(profile: ProviderProfile = NVIDIA_PROFILE): number {
   const m = load();
@@ -159,7 +150,7 @@ export function clearManaged(profile: ProviderProfile = NVIDIA_PROFILE): number 
   return n;
 }
 
-/** Semeia entradas sem sobrescrever registros existentes. */
+/** Seed entries without overwriting existing provenance. */
 export function seedManaged(names: Record<string, string>, profile: ProviderProfile = NVIDIA_PROFILE): number {
   const m = load();
   let n = 0;
@@ -177,23 +168,18 @@ export function hasMarker(name: string, profile: ProviderProfile = NVIDIA_PROFIL
   return name.endsWith(profile.marker);
 }
 
-/** Anexa o marcador do perfil ao nome (idempotente). */
+/** Append the profile marker to a name; safe to call repeatedly. */
 export function addMarker(name: string, profile: ProviderProfile = NVIDIA_PROFILE): string {
   return hasMarker(name, profile) ? name : `${name}${profile.marker}`;
 }
 
-// ---------- perfis custom (init --profile custom) ----------
-
-function profilesPath(): string {
-  const stateHome = process.env.XDG_STATE_HOME || `${homedir()}/.local/state`;
-  return `${stateHome}/nimsync/profiles.json`;
-}
+// ---------- custom profiles ----------
 
 type CustomProfiles = Record<string, CustomProfileDef>;
 
 function loadProfiles(): CustomProfiles {
   try {
-    return JSON.parse(readFileSync(profilesPath(), "utf8")) as CustomProfiles;
+    return JSON.parse(readFileSync(profilesFilePath(), "utf8")) as CustomProfiles;
   } catch {
     return {};
   }
@@ -201,11 +187,10 @@ function loadProfiles(): CustomProfiles {
 
 function saveProfiles(map: CustomProfiles): void {
   try {
-    const stateHome = process.env.XDG_STATE_HOME || `${homedir()}/.local/state`;
-    mkdirSync(`${stateHome}/nimsync`, { recursive: true });
-    writeFileSync(profilesPath(), JSON.stringify(map, null, 1));
+    mkdirSync(nimsyncStateDir(), { recursive: true });
+    writeFileSync(profilesFilePath(), JSON.stringify(map, null, 1));
   } catch {
-    // best-effort
+    // Best effort.
   }
 }
 
@@ -223,7 +208,7 @@ export function removeCustomProfile(providerId: string): void {
   }
 }
 
-/** Perfis custom persistidos, como ProviderProfile prontos para uso. */
+/** Return persisted custom profiles as ready-to-use ProviderProfile objects. */
 export function allCustomProfiles(): ProviderProfile[] {
   return Object.values(loadProfiles()).map(customProfileFromDef);
 }

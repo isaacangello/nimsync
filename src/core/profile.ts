@@ -1,11 +1,11 @@
-// Perfis dos providers suportados pelo nimsync.
+// Provider profiles supported by nimsync.
 //
-// O perfil NVIDIA é o default para preservar a interface e o comportamento anteriores.
-// Tiers (a filosofia do projeto: GRÁTIS primeiro, pago sempre opt-in):
-//   free     — só precisa de uma chave gratuita (NVIDIA trial, Google AI Studio, Groq)
-//   freemium — tem subconjunto gratuito (AIHubMix -free/:free, OpenRouter :free)
-//   paid     — requer saldo/crédito (profiles "custom" do usuário)
-//   local    — roda na máquina (Ollama: detecção apenas, OpenCode já integra)
+// NVIDIA is the default profile to preserve the original interface and behavior.
+// Tiers follow the free-first approach; paid routes are always opt-in:
+//   free     — requires only a free key (NVIDIA trial, Google AI Studio, Groq)
+//   freemium — includes free routes (AIHubMix -free/:free, OpenRouter :free)
+//   paid     — requires balance or credits (user-defined custom profiles)
+//   local    — runs locally (Ollama is detected; OpenCode provides integration)
 
 import type { ModelsDevModel } from "../types";
 
@@ -17,7 +17,7 @@ export interface ProviderProfile {
   name: ProfileName;
   providerId: string;
   label: string;
-  catalogId: string; // id no models.dev (metadados)
+  catalogId: string; // models.dev catalog ID.
   baseURL: string;
   backupBaseURL?: string;
   envKeys: string[];
@@ -27,24 +27,24 @@ export interface ProviderProfile {
   marker: string;
   providerUrlPattern: RegExp;
   hasSite: boolean;
-  /** A listagem da conta não garante que a rota responde. */
+  /** Account listings do not guarantee that the route responds. */
   probeAccountConfigured: boolean;
   probeAccountCandidates: boolean;
   defaultEffortValues: string[];
-  /** free=trial/chave grátis · freemium=tem subconjunto grátis · paid · local */
+  /** free=trial/free key · freemium=free subset · paid · local */
   tier: Tier;
   tierLabel: string;
-  /** Onde criar a chave gratuita (quando aplicável). */
+  /** Where to create a free key, when applicable. */
   getKeyUrl?: string;
-  /** Campo `package` do bloco no opencode.jsonc (aisdk:<npm> ou pacote nativo do OpenCode). */
+  /** Provider block `package` value (aisdk:<npm> or a native OpenCode package). */
   configPackage: string;
-  /** Provider native do OpenCode já conhece o endpoint? (não escrever settings.baseURL) */
+  /** Whether the native OpenCode provider knows the endpoint (omit settings.baseURL). */
   configBaseURL: boolean;
-  /** Nome do provider exibido no OpenCode na criação pelo init. */
+  /** Display name written by init. */
   initialLabel: string;
-  /** Sondagem direta por ID (profiles sem slug de site). false = variantes de slug NVIDIA. */
+  /** Probe by ID directly; false probes NVIDIA site slug variants. */
   probeDirect: boolean;
-  /** Classifica não-gratuitos como "notfree" (freemium). false = tudo é candidato. */
+  /** Classify paid routes as "notfree" for freemium profiles. */
   freeFilter: boolean;
   isFree: (id: string, meta?: ModelsDevModel) => boolean;
   classifyProbe: (status: number, body: string) => ProbeClassification;
@@ -73,11 +73,11 @@ export const NVIDIA_PROFILE: ProviderProfile = {
   probeAccountCandidates: false,
   defaultEffortValues: ["low", "high", "max"],
   tier: "free",
-  tierLabel: "grátis (trial NVIDIA)",
+  tierLabel: "free (NVIDIA trial)",
   getKeyUrl: "https://build.nvidia.com",
   configPackage: "aisdk:@ai-sdk/openai-compatible",
   configBaseURL: true,
-  initialLabel: "NVIDIA (selecionados)",
+  initialLabel: "NVIDIA (selected models)",
   probeDirect: false,
   freeFilter: false,
   isFree: nvidiaFree,
@@ -102,11 +102,11 @@ export const AIHUBMIX_PROFILE: ProviderProfile = {
   probeAccountCandidates: true,
   defaultEffortValues: [],
   tier: "freemium",
-  tierLabel: "freemium (só -free/:free entra por padrão)",
+  tierLabel: "freemium (only -free/:free by default)",
   getKeyUrl: "https://aihubmix.com",
   configPackage: "aisdk:@ai-sdk/openai-compatible",
   configBaseURL: true,
-  initialLabel: "AIHubMix (gratuitos)",
+  initialLabel: "AIHubMix (free models)",
   probeDirect: true,
   freeFilter: true,
   isFree: zeroCostFree,
@@ -132,20 +132,20 @@ export const GOOGLE_PROFILE: ProviderProfile = {
   providerUrlPattern: /google|generativelanguage/i,
   hasSite: false,
   probeAccountConfigured: true,
-  probeAccountCandidates: false, // listagem do AI Studio é confiável; economiza sondagens
+  probeAccountCandidates: false, // AI Studio's account listing is trusted; save probes.
   defaultEffortValues: ["low", "high"],
   tier: "free",
-  tierLabel: "grátis (cota por conta no AI Studio)",
+  tierLabel: "free (account quota in AI Studio)",
   getKeyUrl: "https://aistudio.google.com/apikey",
   configPackage: "aisdk:@ai-sdk/google",
-  configBaseURL: false, // package nativo conhece o endpoint
-  initialLabel: "Google AI Studio (grátis)",
+  configBaseURL: false, // The native package knows the endpoint.
+  initialLabel: "Google AI Studio (free)",
   probeDirect: true,
-  freeFilter: false, // todo o catálogo é elegível; a cota é por conta, não por modelo
+  freeFilter: false, // The full catalog is eligible; quota is per account, not per model.
   isFree: nvidiaFree,
   classifyProbe: (status) => {
     if (status === 404) return "gone";
-    if (status === 429) return "alive-quota"; // cota do free tier — o modelo existe
+    if (status === 429) return "alive-quota"; // Free-tier quota; the model exists.
     return null;
   },
 };
@@ -167,11 +167,11 @@ export const GROQ_PROFILE: ProviderProfile = {
   probeAccountCandidates: false,
   defaultEffortValues: [],
   tier: "free",
-  tierLabel: "grátis (cota por conta)",
+  tierLabel: "free (account quota)",
   getKeyUrl: "https://console.groq.com/keys",
   configPackage: "aisdk:@ai-sdk/openai-compatible",
   configBaseURL: true,
-  initialLabel: "Groq (grátis)",
+  initialLabel: "Groq (free)",
   probeDirect: true,
   freeFilter: false,
   isFree: nvidiaFree,
@@ -196,10 +196,10 @@ export const OPENROUTER_PROFILE: ProviderProfile = {
   providerUrlPattern: /openrouter/i,
   hasSite: false,
   probeAccountConfigured: true,
-  probeAccountCandidates: true, // rotas :free podem estar fora do ar
+  probeAccountCandidates: true, // :free routes may be unavailable.
   defaultEffortValues: [],
   tier: "freemium",
-  tierLabel: "freemium (só :free entra por padrão)",
+  tierLabel: "freemium (only :free by default)",
   getKeyUrl: "https://openrouter.ai/keys",
   configPackage: "aisdk:@openrouter/ai-sdk-provider",
   configBaseURL: false,
@@ -224,7 +224,7 @@ export const PROFILES: Record<Exclude<ProfileName, "custom">, ProviderProfile> =
   aihubmix: AIHUBMIX_PROFILE,
 };
 
-/** Perfis construídos, ordenados pela filosofia grátis primeiro. */
+/** Return built-in profiles in free-first order. */
 export function allProfiles(): ProviderProfile[] {
   return [NVIDIA_PROFILE, GOOGLE_PROFILE, GROQ_PROFILE, OPENROUTER_PROFILE, AIHUBMIX_PROFILE];
 }
@@ -240,11 +240,11 @@ export function isProfileName(value: string): value is ProfileName {
 }
 
 export function getProfile(name: ProfileName = "nvidia"): ProviderProfile {
-  if (name === "custom") throw new Error('perfil "custom" é construído em runtime (init --profile custom --base-url ...)');
+  if (name === "custom") throw new Error('Profile "custom" is created at runtime (init --profile custom --base-url ...).');
   return PROFILES[name];
 }
 
-/** --provider <id> também seleciona o perfil, sem exigir --profile redundante. */
+/** Infer the profile from --provider without requiring a redundant --profile flag. */
 export function inferProfile(providerId?: string, explicit?: ProfileName): ProviderProfile {
   if (explicit && explicit !== "custom") return getProfile(explicit);
   if (providerId) {
@@ -255,9 +255,9 @@ export function inferProfile(providerId?: string, explicit?: ProfileName): Provi
   return NVIDIA_PROFILE;
 }
 
-// ---------- perfis custom (qualquer endpoint OpenAI-compatible) ----------
+// ---------- custom profiles ----------
 
-/** Definição persistida de um perfil custom (criado via `init --profile custom`). */
+/** Persisted definition of a custom profile created by `init --profile custom`. */
 export interface CustomProfileDef {
   providerId: string;
   label: string;
@@ -267,12 +267,12 @@ export interface CustomProfileDef {
   keyExample: string;
   marker: string;
   tier: Tier;
-  catalogId?: string; // lookup no models.dev por id (best-effort)
+  catalogId?: string; // Optional best-effort models.dev lookup ID.
   createdAt: string;
   version: string;
 }
 
-/** Constrói um ProviderProfile de runtime a partir da definição persistida. */
+/** Build a runtime ProviderProfile from its persisted definition. */
 export function customProfileFromDef(def: CustomProfileDef): ProviderProfile {
   const freemium = def.tier === "freemium";
   return {
@@ -292,7 +292,7 @@ export function customProfileFromDef(def: CustomProfileDef): ProviderProfile {
     probeAccountCandidates: true,
     defaultEffortValues: [],
     tier: def.tier,
-    tierLabel: def.tier === "freemium" ? "freemium (custom)" : def.tier === "paid" ? "pago (custom)" : String(def.tier),
+    tierLabel: def.tier === "freemium" ? "freemium (custom)" : def.tier === "paid" ? "paid (custom)" : String(def.tier),
     configPackage: "aisdk:@ai-sdk/openai-compatible",
     configBaseURL: true,
     initialLabel: def.label,

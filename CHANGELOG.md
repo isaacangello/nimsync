@@ -1,8 +1,13 @@
-**[Português (BR)](CHANGELOG.pt-BR.md)**
-
 # Changelog
 
 ## [Unreleased]
+
+### Added
+
+- Native Windows support for config, state, cache, and persistent user environment paths while preserving Linux defaults.
+- `nimsync export` and `nimsync import` for versioned provider/state transfer, with previews, backups, rollback, and preservation of unrelated OpenCode settings.
+- Credential-safe exports by default and an explicit, password-protected `--include-secrets` option using `scrypt` and authenticated `AES-256-GCM`.
+- Windows x64 release builds and Linux/Windows CI validation; `nimsync-stats` no longer depends on Bash, `gh`, `jq`, or `curl`.
 
 ## [0.7.1] - 2026-12-07
 
@@ -16,9 +21,9 @@
 
 ### Added
 
-- nimsync doctor --fix-keys nvidia|empty fixes models whose key does not resolve: nvidia drops the per-model settings.apiKey override so the model uses the provider default key (config backup + rollback), and empty declares export NAME="" in ~/.zshrc for every missing key name so you can fill it in
+- `nimsync doctor --fix-keys nvidia|empty` fixes unresolved model keys: `nvidia` drops the per-model `settings.apiKey` override so the model uses the provider default key (config backup + rollback), while `empty` declares missing user variables (in `~/.zshrc` on Linux or the Windows user environment) for you to fill in
 - both modes print the plan before writing (--dry-run to check it, --yes to skip the prompt), ask for confirmation when interactive, and re-test the affected models after applying
-- doctor now tells a missing key (sem chave) apart from a declared-but-empty one (vazia) and lists the key names with their state plus the ones already declared in ~/.zshrc — values are always masked
+- doctor now distinguishes missing keys from declared-but-empty variables and lists known user environment names; values are always masked
 
 ## [0.6.0] - 2026-11-22
 
@@ -54,7 +59,7 @@
 ### Fixed
 
 - Onboarding wizard and interactive prompts no longer hang when stdin is closed (EOF exits gracefully)
-- Release script now updates both changelogs and publishes bilingual release notes
+- Release script updates the changelog and publishes release notes
 
 ## [0.4.0] - 2026-11-19
 
@@ -67,7 +72,7 @@
 - AIHubMix probes classify `404 model_retired` and `400 no_available_channel` as dead; `403` for insufficient balance is reported as alive-paid and never removed
 - ` ·MIX` marker, dedicated `AIHUBMIX_KEY_<MODEL>` environment variables, and `aihubmix:<id>` provenance namespace; legacy NVIDIA entries remain compatible
 - `doctor` reports the upstream model when it differs from the requested ID (aliases)
-- Documentation available in English and Brazilian Portuguese, with cross-linked README and changelog files
+- Documentation maintained in English
 
 ## [0.3.0] - 2026-11-12
 
@@ -93,7 +98,7 @@
 - Discovery as the UNION of sources (build.nvidia.com + `/v1/models` + models.dev), with **real probing** as the life/death arbiter: 404/410 = dead, 200 = alive, timeout = inconclusive (never removed)
 - Website card parsing: **Free Endpoint** badge (trial eligibility), **Deprecation in Nd**, and card description
 - Chat heuristic based on descriptions for uncatalogued models (filters TTS/embeddings/vision from recommendations)
-- Four-section report ordered by source confidence, with `[site+md] [site] [md] [conta]` tags
+- Four-section report ordered by source confidence, with `[site+md] [site] [md] [account]` tags
 - Slug-to-API-ID map resolved by probing variants, cached in `~/.cache/nimsync/slugmap.json`
 - Configured "ghost" models (absent from every source) appear in the report and are probed
 

@@ -4,11 +4,11 @@ on:
   push:
     tags:
       - "v*.*.*"
-  # publicação manual (ex.: quando o tag já existe e só o nome do pacote mudou)
+  # Manual publishing, for example when retrying an existing tag.
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão a publicar (ex: 0.5.0)"
+        description: "Version to publish (e.g. 0.5.0)"
         required: true
         type: string
 
@@ -21,9 +21,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Validate and publish
-    runs-on: ubuntu-latest
+  validate:
+    name: Validate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,28 +49,63 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      - name: Validate stats command
+      - name: Run tests
+        run: bun run test
+
+      - name: Smoke-test CLI commands
         run: |
-          bash -n scripts/nimsync-stats.sh
-          scripts/nimsync-stats.sh --help > /dev/null
-          test -x scripts/nimsync-stats.sh
+          bun src/index.ts --help
+          bun scripts/nimsync-stats.ts --help
 
       - name: Check tag and package version
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bun scripts/validate-release.ts
+
+      - name: Build Linux release artifacts
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            TAG_VERSION="${INPUT_VERSION}"
-          else
-            TAG_VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
-          echo "Tag: ${TAG_VERSION}; package: ${PACKAGE_VERSION}"
-          test "${TAG_VERSION}" = "${PACKAGE_VERSION}"
+          bun build --compile --target=bun-linux-x64 --outfile dist/nimsync-ci-linux-x64 src/index.ts
+          bun build --compile --target=bun-linux-arm64 --outfile dist/nimsync-ci-linux-arm64 src/index.ts
+
+      - name: Build Windows release artifact
+        if: matrix.os == 'windows-latest'
+        run: bun build --compile --target=bun-windows-x64 --outfile dist/nimsync-ci-windows-x64.exe src/index.ts
 
       - name: Inspect package
         run: npm pack --dry-run
+
+      - name: Install CLI globally from the package
+        run: npm install --global .
+
+      - name: Smoke-test globally installed commands
+        run: |
+          nimsync --help
+          nimsync-stats --help
+
+  publish:
+    name: Publish once
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js and npm registry
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Check if this version is already on the registry
         id: registry
@@ -75,7 +114,7 @@ jobs:
           VERSION="$(node -p "require('./package.json').version")"
           if npm view "${NAME}@${VERSION}" version > /dev/null 2>&1; then
             echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "${NAME}@${VERSION} já está publicado — nada a fazer"
+            echo "${NAME}@${VERSION} is already published — nothing to do"
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi

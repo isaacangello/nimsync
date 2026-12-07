@@ -1,7 +1,7 @@
-// Contexto compartilhado: carrega config, as fontes e computa o Report (v2).
-// Reutilizado por check, update, tui e doctor.
+// Shared context: load config and sources, then compute the report.
+// Used by check, update, TUI, and doctor.
 
-import { readConfig, configuredModels } from "./config";
+import { defaultConfigPath, readConfig, configuredModels } from "./config";
 import { resolveEnv } from "./env";
 import { computeReport } from "./diff";
 import { fetchAccountModels } from "../sources/nim-api";
@@ -30,7 +30,7 @@ export async function loadContext(opts: CliOptions): Promise<SyncContext> {
 
   const apiKey = profile.envKeys.map((key) => resolveEnv(key)).find(Boolean);
   if (!apiKey) {
-    throw new Error(`chave ${profile.label} não encontrada (procurei ${profile.envKeys.join(", ")} em process.env e ~/.zshrc)`);
+    throw new Error(`No ${profile.label} key found (checked process and user environment variables: ${profile.envKeys.join(", ")}).`);
   }
   if (opts.refresh && profile.hasSite) clearSlugMap();
 
@@ -65,8 +65,8 @@ export async function loadContext(opts: CliOptions): Promise<SyncContext> {
 }
 
 /**
- * Multi-provider: perfis gerenciáveis presentes na config E com chave resolvível.
- * Ordem: grátis → freemium → pago (a filosofia do projeto).
+ * Return configurable profiles present in the config with a resolvable key.
+ * Order by tier: free, freemium, then paid.
  */
 export interface ProfileLoad {
   profile: ProviderProfile;
@@ -110,7 +110,7 @@ function tierRank(p: ProviderProfile): number {
   return order[p.tier];
 }
 
-/** O provider do perfil está no opencode.jsonc (por id ou baseURL compatível)? */
+/** Check whether the provider is in opencode.jsonc by ID or matching baseURL. */
 function configHasProvider(configPath: string, profile: ProviderProfile): boolean {
   try {
     const cfg = readConfig(configPath, profile.providerId, profile.name);
@@ -118,10 +118,6 @@ function configHasProvider(configPath: string, profile: ProviderProfile): boolea
   } catch {
     return false;
   }
-}
-
-function defaultConfigPath(): string {
-  return `${process.env.HOME}/.config/opencode/opencode.jsonc`;
 }
 
 export const C = {
@@ -139,7 +135,7 @@ const ORIGIN_TAG: Record<string, string> = {
   "site+md": "site+md",
   site: "site",
   md: "md",
-  account: "conta",
+  account: "account",
   "site-only": "site",
 };
 
@@ -157,13 +153,13 @@ function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
-/** Relatório nas 4 seções, ordenadas por confiança da origem. */
+/** Format the four report sections, ordered by source confidence. */
 export function formatReport(report: Report, colors = C, profile: ProviderProfile = NVIDIA_PROFILE): string {
   const out: string[] = [];
   const { green, red, yellow, dim, cyan, reset, bold } = colors;
   const { freeEndpoint: fe, noFreeEndpoint: nfe, modelsdevOnly: mdo, rest } = report;
 
-  // ---- seção 1: elegíveis à whitelist
+  // ---- section 1: whitelist candidates
   const novos = fe.filter((r) => r.status === "new-ready");
   const config = fe.filter((r) => r.configured && r.status === "alive");
   const deprec = fe.filter((r) => r.status === "deprecating");
@@ -172,68 +168,68 @@ export function formatReport(report: Report, colors = C, profile: ProviderProfil
   const inconc = fe.filter((r) => r.status === "inconclusive");
 
   const section1 = profile.hasSite
-    ? "SITE · FREE ENDPOINT — elegíveis ao trial"
+    ? "SITE · FREE ENDPOINT — trial eligible"
     : profile.freeFilter
-      ? `GRATUITOS · ${profile.label.toUpperCase()} — whitelist por ID/custo`
-      : `ELEGÍVEIS · ${profile.label.toUpperCase()} — catálogo da conta (${profile.tierLabel})`;
+      ? `FREE ROUTES · ${profile.label.toUpperCase()} — ID/cost whitelist`
+      : `ELIGIBLE · ${profile.label.toUpperCase()} — account catalog (${profile.tierLabel})`;
   out.push(`\n${bold}1) ${section1} (${fe.length})${reset}`);
   if (novos.length) {
-    out.push(`  ${green}${bold}NOVOS prontos (${novos.length}):${reset}`);
+    out.push(`  ${green}${bold}NEW and ready (${novos.length}):${reset}`);
     for (const r of novos) {
       out.push(`${green}  +${reset} ${rowLine(r, colors)}`);
       if (r.description) out.push(`${dim}      ${truncate(r.description, 100)}${reset}`);
-      if (r.apiId) out.push(`${dim}      (ID real: ${r.apiId})${reset}`);
+      if (r.apiId) out.push(`${dim}      (resolved API ID: ${r.apiId})${reset}`);
     }
   }
   if (config.length) {
-    out.push(`  ${green}JÁ CONFIGURADOS e vivos (${config.length}):${reset}`);
+    out.push(`  ${green}CONFIGURED and active (${config.length}):${reset}`);
     for (const r of config) out.push(`${green}  ✓${reset} ${rowLine(r, colors)}`);
   }
   if (deprec.length) {
-    out.push(`  ${yellow}DEPRECANDO (${deprec.length}):${reset}`);
+    out.push(`  ${yellow}DEPRECATED / DEPRECATION SCHEDULED (${deprec.length}):${reset}`);
     for (const r of deprec) {
-      const quando =
+      const when =
         r.deprecationDays != null
           ? `Deprecation in ${r.deprecationDays}d (${r.deprecationSource})`
           : r.note ?? "";
-      out.push(`${yellow}  ~${reset} ${rowLine(r, colors)} ${dim}— ${quando}${reset}`);
+      out.push(`${yellow}  ~${reset} ${rowLine(r, colors)} ${dim}— ${when}${reset}`);
     }
   }
   if (dead.length) {
-    out.push(`  ${red}MORTOS — confirmados por sondagem (${dead.length}):${reset}`);
+    out.push(`  ${red}UNAVAILABLE — confirmed by probe (${dead.length}):${reset}`);
     for (const r of dead) {
-      out.push(`${red}  ✗${reset} ${rowLine(r, colors)}${r.configured ? ` ${dim}— remova! ${r.note ?? ""}${reset}` : ` ${dim}— ${r.note ?? ""}${reset}`}`);
+      out.push(`${red}  ✗${reset} ${rowLine(r, colors)}${r.configured ? ` ${dim}— remove it: ${r.note ?? ""}${reset}` : ` ${dim}— ${r.note ?? ""}${reset}`}`);
     }
   }
   if (paid.length) {
-    out.push(`  ${yellow}VIVOS, MAS PAGOS/SALDO INSUFICIENTE (${paid.length}) — nunca remover como mortos:${reset}`);
+    out.push(`  ${yellow}ACTIVE BUT PAID/INSUFFICIENT BALANCE (${paid.length}) — never remove as unavailable:${reset}`);
     for (const r of paid) out.push(`${yellow}  $${reset} ${rowLine(r, colors)} ${dim}— ${r.note ?? ""}${reset}`);
   }
   if (inconc.length) {
-    out.push(`  ${yellow}INCONCLUSIVOS (${inconc.length}) — rode de novo mais tarde:${reset}`);
+    out.push(`  ${yellow}INCONCLUSIVE (${inconc.length}) — retry later:${reset}`);
     for (const r of inconc) out.push(`${yellow}  ?${reset} ${rowLine(r, colors)} ${dim}— ${r.note ?? ""}${reset}`);
   }
-  if (fe.length === 0) out.push(`  ${dim}${profile.hasSite ? "nenhum card com Free Endpoint" : "nenhum modelo elegível encontrado"}${reset}`);
+  if (fe.length === 0) out.push(`  ${dim}${profile.hasSite ? "no Free Endpoint cards found" : "no eligible models found"}${reset}`);
 
-  // ---- seção 2: fora da whitelist gratuita
+  // ---- section 2: outside the free whitelist
   const section2 = profile.hasSite
-    ? "SITE · SEM FREE ENDPOINT — containers/download"
+    ? "SITE · NO FREE ENDPOINT — containers/downloads"
     : profile.freeFilter
-      ? "PAGOS / FORA DA WHITELIST GRATUITA — use --include-paid (ou toggle p) como opt-in"
-      : "FORA DA LISTAGEM DA CONTA (só no models.dev)";
+      ? "PAID / OUTSIDE FREE WHITELIST — opt in with --include-paid (or TUI toggle p)"
+      : "NOT IN ACCOUNT LISTING (only on models.dev)";
   out.push(`\n${bold}2) ${section2} (${nfe.length})${reset}`);
   for (const r of nfe.slice(0, 10)) out.push(`${dim}  ·${reset} ${rowLine(r, colors)} ${dim}— ${truncate(r.description ?? r.note ?? "", 80)}${reset}`);
-  if (nfe.length > 10) out.push(`  ${dim}+${nfe.length - 10} restantes${reset}`);
+  if (nfe.length > 10) out.push(`  ${dim}+${nfe.length - 10} more${reset}`);
 
-  // ---- seção 3: MODELS.DEV ONLY
-  out.push(`\n${bold}3) MODELS.DEV ONLY — catalogados sem card no site (${mdo.length})${reset}`);
+  // ---- section 3: models.dev only
+  out.push(`\n${bold}3) MODELS.DEV ONLY — cataloged without a site card (${mdo.length})${reset}`);
   for (const r of mdo.slice(0, 10)) out.push(`${dim}  ·${reset} ${rowLine(r, colors)} ${dim}— ${truncate(r.note ?? "", 80)}${reset}`);
-  if (mdo.length > 10) out.push(`  ${dim}+${mdo.length - 10} restantes${reset}`);
+  if (mdo.length > 10) out.push(`  ${dim}+${mdo.length - 10} more${reset}`);
 
-  // ---- seção 4: RESTO
-  out.push(`\n${bold}4) RESTO — na conta, sem metadados de chat (${rest.length})${reset}`);
+  // ---- section 4: other models
+  out.push(`\n${bold}4) OTHER — in the account, without chat metadata (${rest.length})${reset}`);
   for (const r of rest.slice(0, 8)) out.push(`${dim}  ·${reset} ${r.id} ${dim}— ${truncate(r.note ?? "", 80)}${reset}`);
-  if (rest.length > 8) out.push(`  ${dim}+${rest.length - 8} restantes${reset}`);
+  if (rest.length > 8) out.push(`  ${dim}+${rest.length - 8} more${reset}`);
 
   out.push("");
   return out.join("\n");

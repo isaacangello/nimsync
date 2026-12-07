@@ -1,29 +1,29 @@
-// Fonte 2 (metadados): models.dev — a mesma fonte do catálogo do OpenCode.
-// Fornece limites (context/output), custo, tool_call, reasoning_options (valores
-// exatos de reasoning_effort por modelo!) e status (deprecated/beta/...).
+// Source 2 (metadata): models.dev, also used by the OpenCode catalog.
+// Provides context/output limits, cost, tool_call, reasoning options, and model status.
 
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { join } from "node:path";
+import { nimsyncCacheDir } from "../core/paths";
 import type { ModelsDevModel } from "../types";
 
 const API_URL = "https://models.dev/api.json";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6h
 
-/** Qualquer id de catálogo do models.dev (nvidia, aihubmix, google, groq, openrouter, …). */
+/** Any models.dev catalog ID (nvidia, aihubmix, google, groq, openrouter, etc.). */
 type CatalogId = string;
 
 function cachePath(catalogId: CatalogId): string {
-  // Mantém o arquivo NVIDIA legado; catálogos novos têm cache independente.
+  // Keep the legacy NVIDIA filename; other catalogs get independent caches.
   const suffix = catalogId === "nvidia" ? "" : `-${catalogId}`;
-  return `${homedir()}/.cache/nimsync/modelsdev${suffix}.json`;
+  return join(nimsyncCacheDir(), `modelsdev${suffix}.json`);
 }
 
 interface CacheEntry {
   fetchedAt: number;
   models?: Record<string, ModelsDevModel>;
-  nvidia?: Record<string, ModelsDevModel>; // formato legado <= 0.3.x
+  nvidia?: Record<string, ModelsDevModel>; // Legacy format through 0.3.x.
   aihubmix?: Record<string, ModelsDevModel>;
-  [catalogId: string]: unknown; // catálogos novos entram pelo campo "models"
+  [catalogId: string]: unknown; // New catalogs are stored in the "models" field.
 }
 
 async function fetchFresh(catalogId: CatalogId): Promise<Record<string, ModelsDevModel>> {
@@ -31,14 +31,14 @@ async function fetchFresh(catalogId: CatalogId): Promise<Record<string, ModelsDe
   if (!res.ok) throw new Error(`models.dev -> HTTP ${res.status}`);
   const all = (await res.json()) as Record<string, { models?: Record<string, ModelsDevModel> }>;
   const models = all[catalogId]?.models ?? {};
-  // persistir cache — só se veio conteúdo (nunca cachear vazio)
+  // Persist only non-empty results; never cache an empty response.
   if (Object.keys(models).length > 0) {
     try {
-      mkdirSync(`${homedir()}/.cache/nimsync`, { recursive: true });
+      mkdirSync(nimsyncCacheDir(), { recursive: true });
       const entry: CacheEntry = { fetchedAt: Date.now(), models };
       await Bun.write(cachePath(catalogId), JSON.stringify(entry));
     } catch {
-      // cache é best-effort
+      // Best-effort cache write.
     }
   }
   return models;
@@ -55,13 +55,13 @@ export async function fetchModelsDev(
       const models = (cached.models ?? cached[catalogId]) as Record<string, ModelsDevModel> | undefined;
       if (Date.now() - cached.fetchedAt < CACHE_TTL_MS && models) return models;
     } catch {
-      // sem cache: busca
+      // No usable cache; fetch fresh data.
     }
   }
   return fetchFresh(catalogId);
 }
 
-/** Heurística "é modelo de chat utilizável em agente de código": tool_call ou reasoning. */
+/** A model is suitable for a coding agent when it supports tool calls or reasoning. */
 export function isChatModel(m: ModelsDevModel): boolean {
   return Boolean(m.tool_call || m.reasoning);
 }

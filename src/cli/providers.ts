@@ -1,9 +1,9 @@
-// nimsync providers — painel de provedores suportados: tier, chave, estado.
-// Read-only (offline, exceto detecção best-effort do Ollama). exit 0 sempre.
+// nimsync providers — show supported provider tiers, keys, and config state.
+// Read-only and offline, except for best-effort Ollama detection. Always exits 0.
 
 import { readFileSync } from "node:fs";
 import { parse } from "jsonc-parser";
-import { resolveEnv } from "../core/env";
+import { resolveEnv, userEnvSetupInstruction } from "../core/env";
 import { managedIdSet } from "../core/managed";
 import { allCustomProfiles } from "../core/managed";
 import { allProfiles, tierOrder } from "../core/profile";
@@ -36,7 +36,7 @@ function readProvidersMap(path: string): Record<string, { settings?: { baseURL?:
 }
 
 function statusOf(profile: ProviderProfile, providers: ReturnType<typeof readProvidersMap>, custom: boolean): ProviderStatus {
-  // provider presente por id, ou por qualquer bloco cuja baseURL case com o padrão
+  // Match by provider ID, or by a baseURL matching the provider pattern.
   let configProviderId: string | undefined = providers[profile.providerId] ? profile.providerId : undefined;
   if (!configProviderId) {
     for (const [id, p] of Object.entries(providers)) {
@@ -109,46 +109,46 @@ export async function runProviders(opts: CliOptions): Promise<number> {
   }
 
   console.log(`${C.bold}nimsync providers${C.reset} — ${path}`);
-  console.log(`${C.dim}  filosofia: grátis primeiro · freemium com opt-in · pago só se você pedir${C.reset}\n`);
+  console.log(`${C.dim}  Free first · freemium paid routes are opt-in · paid routes require explicit choice.${C.reset}\n`);
 
   const tierColor = { free: C.green, freemium: C.cyan, paid: C.yellow, local: C.dim } as const;
   for (const s of statuses) {
     const p = s.profile;
     const color = tierColor[p.tier];
     const key = s.keyFound
-      ? `${C.green}chave ✓${C.reset} ${C.dim}(${s.keyEnvFound})${C.reset}`
-      : `${C.yellow}sem chave${C.reset}`;
+      ? `${C.green}key ✓${C.reset} ${C.dim}(${s.keyEnvFound})${C.reset}`
+      : `${C.yellow}no key${C.reset}`;
     const cfg = s.inConfig
-      ? `${C.green}configurado ✓${C.reset} ${C.dim}${s.configProviderId} · ${s.modelsTotal} modelos (${s.modelsManaged} gerenciados)${C.reset}`
-      : `${C.dim}não configurado${C.reset}`;
+      ? `${C.green}configured ✓${C.reset} ${C.dim}${s.configProviderId} · ${s.modelsTotal} model(s) (${s.modelsManaged} managed)${C.reset}`
+      : `${C.dim}not configured${C.reset}`;
     const customTag = s.custom ? ` ${C.magenta}[custom]${C.reset}` : "";
     console.log(`${color}${p.tier.toUpperCase().padEnd(8)}${C.reset} ${C.bold}${p.label}${C.reset}${customTag} ${C.dim}(${p.providerId})${C.reset}`);
     console.log(`          ${key} · ${cfg}`);
     console.log(`          ${C.dim}${p.tierLabel}${C.reset}`);
     if (!s.keyFound && p.getKeyUrl) {
-      console.log(`          ${C.dim}→ chave grátis: ${p.getKeyUrl}  ·  export ${p.initApiKeyEnv}="${p.keyExample}"${C.reset}`);
+      console.log(`          ${C.dim}→ Free key: ${p.getKeyUrl} · ${userEnvSetupInstruction(p.initApiKeyEnv, p.keyExample)}${C.reset}`);
     }
   }
 
   console.log(
-    `\n${C.bold}OLLAMA${C.reset} (local — o OpenCode descobre sozinho em ${C.dim}http://127.0.0.1:11434${C.reset})`
+    `\n${C.bold}OLLAMA${C.reset} (local — OpenCode discovers it at ${C.dim}http://127.0.0.1:11434${C.reset})`
   );
   console.log(
     ollama.running
-      ? `  ${C.green}rodando ✓${C.reset} ${C.dim}${ollama.models} modelo(s) locais${C.reset}`
-      : `  ${C.dim}não detectado agora (se estiver rodando, o OpenCode lista os modelos no /models)${C.reset}`
+      ? `  ${C.green}running ✓${C.reset} ${C.dim}${ollama.models} local model(s)${C.reset}`
+      : `  ${C.dim}not detected (if running, OpenCode will list models in /models)${C.reset}`
   );
 
   const actionable = statuses.filter((s) => !s.inConfig && s.keyFound);
   if (actionable.length > 0) {
-    console.log(`\n${C.cyan}próximo passo:${C.reset} chaves detectadas sem provider na config:`);
+    console.log(`\n${C.cyan}Next step:${C.reset} keys detected without a configured provider:`);
     for (const s of actionable) {
       console.log(`  nimsync init --profile ${s.profile.name === "custom" ? "custom" : s.profile.name}${s.custom ? ` --provider ${s.profile.providerId}` : ""}`);
     }
   }
   const missing = statuses.filter((s) => !s.keyFound && s.profile.getKeyUrl);
   if (missing.length > 0) {
-    console.log(`${C.dim}grátis esperando chave: ${missing.map((s) => s.profile.label).join(", ")}${C.reset}`);
+    console.log(`${C.dim}Free providers waiting for a key: ${missing.map((s) => s.profile.label).join(", ")}${C.reset}`);
   }
   return 0;
 }

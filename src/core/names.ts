@@ -1,34 +1,34 @@
-// Sincroniza os nomes de exibição dos modelos gerenciados: garante o marcador
-// " ·NIM" sem pisar em renomeações manuais.
+// Sync managed model display names: add the " ·NIM" marker without overriding
+// manual renames.
 //
-// Regras por modelo gerenciado (presente no managed.json E configurado):
-//   - nome já tem marcador            → nada a fazer
-//   - nome === último escrito (semente da migração, sem marcador) → marca
-//   - nome diferente do último escrito → usuário renomeou na mão → RESPEITA
+// For each model present in both managed.json and the config:
+//   - Name already has the marker → do nothing.
+//   - Name matches the stored base name → add the marker.
+//   - Name differs from the stored base name → preserve the manual rename.
 //
-// A escrita é única (um backup, uma validação, rollback automático).
+// Use one write, one backup, validation, and automatic rollback.
 
 import { applyNameRenames, configuredNames, type OpencodeConfig } from "./config";
 import { addMarker, allManaged, hasMarker, seedManaged } from "./managed";
 
 export interface NameSyncResult {
   renamed: Array<{ id: string; name: string }>;
-  manual: string[]; // renomeados à mão — nimsync não tocou
+  manual: string[]; // Manually renamed; nimsync did not change these.
   backup?: string;
 }
 
 /**
- * Semeia a proveniência dos modelos já configurados que ainda não estão no
- * managed.json (migração v0.3.0). Retorna quantos entrou.
+ * Seed provenance for configured models not yet in managed.json (v0.3.0
+ * migration). Return the number of entries added.
  */
 export function seedFromConfigured(cfg: OpencodeConfig): number {
   const names = configuredNames(cfg);
   const seed: Record<string, string> = {};
   for (const [id, name] of Object.entries(names)) {
-    if (hasMarker(name, cfg.profile)) continue; // já marcado e provavelmente registrado
+    if (hasMarker(name, cfg.profile)) continue; // Already marked and likely registered.
     seed[id] = name;
   }
-  return seedManaged(seed, cfg.profile); // não sobrescreve entradas existentes
+  return seedManaged(seed, cfg.profile); // Existing entries are not overwritten.
 }
 
 export function syncNameMarkers(cfg: OpencodeConfig): NameSyncResult | null {
@@ -38,10 +38,10 @@ export function syncNameMarkers(cfg: OpencodeConfig): NameSyncResult | null {
 
   for (const [id, entry] of allManaged(cfg.profile)) {
     const cur = names[id];
-    if (cur == null) continue; // registrado mas não configurado (nada a marcar)
-    if (hasMarker(cur, cfg.profile)) continue; // já marcado
-    // entry.name = nome base na hora do registro; se o atual difere do base,
-    // o usuário renomeou na mão (ou removeu o marcador) — respeito
+    if (cur == null) continue; // Registered but not configured; nothing to mark.
+    if (hasMarker(cur, cfg.profile)) continue; // Already marked.
+    // entry.name is the base name at registration; preserve any manual rename
+    // or removal of the marker.
     if (entry.name && cur !== entry.name) {
       manual.push(id);
       continue;
@@ -51,6 +51,6 @@ export function syncNameMarkers(cfg: OpencodeConfig): NameSyncResult | null {
   if (renames.length === 0) return { renamed: [], manual, backup: undefined };
 
   const res = applyNameRenames(cfg.path, cfg, renames);
-  // entry.name continua sendo o nome BASE — não muda no renome
+  // entry.name remains the base name after adding a marker.
   return { renamed: renames, manual, backup: res?.backup };
 }

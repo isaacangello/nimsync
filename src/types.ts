@@ -1,6 +1,6 @@
-// Tipos compartilhados do nimsync
+// Shared nimsync types.
 
-/** Entrada de modelo no catálogo models.dev (https://models.dev/api.json) */
+/** Model entry from the models.dev catalog (https://models.dev/api.json). */
 export interface ModelsDevModel {
   id: string;
   name?: string;
@@ -22,42 +22,42 @@ export interface ModelsDevModel {
   [k: string]: unknown;
 }
 
-/** Modelo extraído do HTML do build.nvidia.com (cards da listagem) */
+/** Model card extracted from build.nvidia.com HTML. */
 export interface SiteModel {
   publisher: string;
-  slug: string; // slug da URL, ex "glm-5-3-flash"
+  slug: string; // URL slug, e.g. "glm-5-3-flash".
   url: string;  // https://build.nvidia.com/<publisher>/<slug>
   name?: string;
-  description?: string;          // descrição do card (ajuda a identificar chat)
-  freeEndpoint?: boolean;        // badge "Free Endpoint" — elegível ao trial (nominalmente)
-  downloadable?: boolean;        // badge "Downloadable" (container NIM)
-  deprecationDays?: number;      // badge "Deprecation in Nd"
+  description?: string;          // Card description, useful for identifying chat models.
+  freeEndpoint?: boolean;        // "Free Endpoint" badge; nominally trial eligible.
+  downloadable?: boolean;        // "Downloadable" badge (NIM container).
+  deprecationDays?: number;      // "Deprecation in Nd" badge.
 }
 
-/** De onde vem a informação principal da linha do relatório */
+/** Primary source of information for a report row. */
 export type Origin = "site+md" | "site" | "md" | "account" | "site-only";
 
-/** Status de vida, definido por SONDAGEM quando importa */
+/** Route status, determined by probes when appropriate. */
 export type RowStatus =
-  | "new-ready"      // novo, sondado vivo (pronto pra configurar)
-  | "alive"          // configurado e vivo
-  | "deprecating"    // aviso ativo (dias) ou sunset
-  | "dead"           // fim confirmado por sondagem (o código depende do provider)
-  | "paid"           // rota viva, mas bloqueada por saldo — nunca é morta
-  | "inconclusive"   // sondagem não decidiu (fila/rede) — nunca age
-  | "notfree"        // sem Free Endpoint ou fora da whitelist gratuita
-  | "unverified"     // não sondado (ex.: só no models.dev)
-  | "nonchat";       // sem tool_call/reasoning (embeddings, rerank, visão…)
+  | "new-ready"      // New, probed active, and ready to configure.
+  | "alive"          // Configured and active.
+  | "deprecating"    // Active deprecation notice or sunset.
+  | "dead"           // Probe confirmed unavailable; classification is provider-specific.
+  | "paid"           // Active but balance-blocked; never classify as dead.
+  | "inconclusive"   // Probe inconclusive (queue/network); never act automatically.
+  | "notfree"        // No Free Endpoint or outside the free whitelist.
+  | "unverified"     // Not probed, e.g. only listed on models.dev.
+  | "nonchat";       // No tool_call/reasoning (embedding, rerank, vision, etc.).
 
 export interface ModelRow {
-  id: string;                 // melhor ID conhecido (API confirmado ou slug)
-  apiId?: string;             // ID confirmado por sondagem, se difere do id
+  id: string;                 // Best-known ID (confirmed API ID or slug).
+  apiId?: string;             // Probed API ID when it differs from id.
   name?: string;
   origin: Origin;
   configured: boolean;
   status: RowStatus;
   freeEndpoint?: boolean;
-  /** rota paga incluída por decisão explícita (--include-paid / toggle p) */
+  /** Paid route included by explicit choice (--include-paid or TUI toggle p). */
   paidModel?: boolean;
   deprecationDays?: number;
   deprecationSource?: "site" | "modelsdev";
@@ -67,16 +67,16 @@ export interface ModelRow {
   note?: string;
 }
 
-/** Relatório em 4 seções, na ordem de confiança da origem (pedido do usuário). */
+/** Four report sections ordered by source confidence. */
 export interface Report {
-  freeEndpoint: ModelRow[];   // 1) site · Free Endpoint (sondados)
-  noFreeEndpoint: ModelRow[]; // 2) site · sem Free Endpoint (containers)
-  modelsdevOnly: ModelRow[];  // 3) catalogados sem card no site
-  rest: ModelRow[];           // 4) na conta, sem metadados de chat
+  freeEndpoint: ModelRow[];   // 1) Site · Free Endpoint (probed).
+  noFreeEndpoint: ModelRow[]; // 2) Site · no Free Endpoint (containers).
+  modelsdevOnly: ModelRow[];  // 3) Cataloged without a site card.
+  rest: ModelRow[];           // 4) In account, without chat metadata.
   stats: { probes: number; accountCount: number; metaCount: number; siteCount: number };
 }
 
-/** Ações extraíveis do relatório */
+/** Actions derived from a report. */
 export function addableRows(report: Report): ModelRow[] {
   return report.freeEndpoint.filter((r) => r.status === "new-ready");
 }
@@ -107,28 +107,29 @@ export interface CliOptions {
   timeoutMs?: number;
   restart?: boolean;
   noProbe?: boolean;
-  /** incluir modelos/rotas PAGAS como candidatos (nunca é o default) */
+  /** Include paid models/routes as candidates (opt-in only). */
   includePaid?: boolean;
-  /** init --profile custom: endpoint do provider */
+  /** Provider endpoint for init --profile custom. */
   baseUrl?: string;
-  /** init --profile custom: env var da chave */
+  /** API key environment variable for init --profile custom. */
   keyEnv?: string;
-  /** init --profile custom: marcador de exibição (default: derivado do provider id) */
+  /** Display marker for init --profile custom (defaults to the provider ID). */
   marker?: string;
-  /** add/remove: IDs de modelo operados manualmente */
+  /** Model IDs to add/remove manually. */
   modelIds?: string[];
-  /** restore: id do backup (timestamp) ou caminho do arquivo */
+  /** Backup ID (timestamp) or file path. */
   backup?: string;
-  /** restore: usa o backup mais recente */
+  /** Restore the latest backup. */
   latest?: boolean;
-  /** restore --list: só lista os backups */
+  /** List backups without restoring. */
   listOnly?: boolean;
-  /** refresh-meta: permite REDUZIR limites (por padrão só amplia) */
+  /** Allow refresh-meta to reduce limits; by default it only increases them. */
   allowLower?: boolean;
   /**
-   * doctor --fix-keys: corrige modelos com chave pendente.
-   *   "nvidia" → usa a chave padrão do provider (remove o override do modelo)
-   *   "empty"  → declara `export NOME=""` no ~/.zshrc para cada chave ausente
+   * doctor --fix-keys repairs models with unresolved keys.
+   *   "nvidia" → use the provider key by removing the model override
+   *   "empty"  → declare missing user environment variables as empty
    */
   fixKeys?: "nvidia" | "empty";
+  includeSecrets?: boolean;
 }

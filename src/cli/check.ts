@@ -1,9 +1,9 @@
-// nimsync check — relatório nas 4 seções, não escreve nada.
-// Sem --profile/--provider: itera TODOS os providers configurados (grátis primeiro).
-// exit 0 = nada a fazer | 1 = há mudanças pendentes | 2 = erro
+// nimsync check — reports across four sections; never writes.
+// Without --profile/--provider, checks every configured provider (free first).
+// exit 0 = no changes | 1 = pending changes | 2 = error
 
 import { formatReport, loadContext, loadContextAll, C } from "../core/context";
-import { readConfig, configuredModels } from "../core/config";
+import { defaultConfigPath, readConfig, configuredModels } from "../core/config";
 import { managedIdSet } from "../core/managed";
 import { normKey } from "../core/normalize";
 import { addableRows, removableRows, deprecatingConfigured } from "../types";
@@ -14,22 +14,22 @@ export async function runCheck(opts: CliOptions): Promise<number> {
   return runCheckSingle(opts);
 }
 
-/** Multi-provider: um relatório por provider configurado, grátis primeiro. */
+/** Multi-provider: one report per configured provider, free first. */
 async function runCheckAll(opts: CliOptions): Promise<number> {
   const loads = await loadContextAll(opts);
   const active = loads.filter((l) => l.ctx);
   const skipped = loads.filter((l) => !l.ctx);
 
   if (active.length === 0) {
-    console.log(`${C.bold}nimsync check${C.reset} — nenhum provider gerenciável no config.`);
-    console.log(`${C.dim}  rode nimsync providers para ver o painel e nimsync init para ativar.${C.reset}`);
+    console.log(`${C.bold}nimsync check${C.reset} — no manageable providers are configured.`);
+    console.log(`${C.dim}  Run nimsync providers to see available providers or nimsync init to configure one.${C.reset}`);
     for (const s of skipped) {
       if (s.error) console.log(`  ${C.red}${s.profile.label}: ${s.error}${C.reset}`);
     }
     return 0;
   }
 
-  console.log(`${C.bold}nimsync check${C.reset} — ${active.length} provider(s) configurado(s) (grátis primeiro)\n`);
+  console.log(`${C.bold}nimsync check${C.reset} — ${active.length} configured provider(s) (free first)\n`);
   let pending = 0;
   let lastExit = 0;
   active.forEach((l, i) => {
@@ -41,21 +41,21 @@ async function runCheckAll(opts: CliOptions): Promise<number> {
   });
 
   const skipLines = skipped.map((s) => {
-    if (s.reason === "not-in-config") return `${C.dim}· ${s.profile.label} — não está no config (nimsync init --profile ${s.profile.name})${C.reset}`;
-    if (s.reason === "no-key") return `${C.dim}· ${s.profile.label} — sem chave${s.profile.getKeyUrl ? ` (${s.profile.getKeyUrl})` : ""}${C.reset}`;
-    return `${C.yellow}· ${s.profile.label} — ${s.error ?? "erro"}${C.reset}`;
+    if (s.reason === "not-in-config") return `${C.dim}· ${s.profile.label} — not in the config (nimsync init --profile ${s.profile.name})${C.reset}`;
+    if (s.reason === "no-key") return `${C.dim}· ${s.profile.label} — no key${s.profile.getKeyUrl ? ` (${s.profile.getKeyUrl})` : ""}${C.reset}`;
+    return `${C.yellow}· ${s.profile.label} — ${s.error ?? "error"}${C.reset}`;
   });
   if (skipLines.length) {
-    console.log(`\n${C.bold}não verificados:${C.reset}`);
+    console.log(`\n${C.bold}not checked:${C.reset}`);
     skipLines.forEach((l) => console.log(`  ${l}`));
   }
 
   if (pending === 0) {
-    console.log(`\n${C.green}Tudo em ordem — config sincronizada com os catálogos.${C.reset}`);
+    console.log(`\n${C.green}All clear — config matches the catalogs.${C.reset}`);
     return lastExit;
   }
   console.log(
-    `\n${C.yellow}${pending} mudança(s) pendente(s).${C.reset} Rode ${C.cyan}nimsync update --profile <provider>${C.reset} (ou a TUI: ${C.cyan}nimsync --profile <provider>${C.reset}).`
+    `\n${C.yellow}${pending} pending change(s).${C.reset} Run ${C.cyan}nimsync update --profile <provider>${C.reset} (or the TUI: ${C.cyan}nimsync --profile <provider>${C.reset}).`
   );
   return 1;
 }
@@ -72,34 +72,34 @@ function printSingleReport(
   opts: CliOptions,
   multi: boolean
 ): number {
-  const cacheNote = ctx.fromCache ? `${C.dim} (cache 6h; --refresh força re-download)${C.reset}` : "";
+  const cacheNote = ctx.fromCache ? `${C.dim} (6-hour cache; --refresh forces a download)${C.reset}` : "";
   if (!multi) {
-    console.log(`${C.bold}nimsync${C.reset} — catálogo ${ctx.profile.label} × ${ctx.configPath} (provider: ${ctx.providerId})`);
+    console.log(`${C.bold}nimsync${C.reset} — ${ctx.profile.label} catalog × ${ctx.configPath} (provider: ${ctx.providerId})`);
   } else {
     console.log(`${C.bold}${ctx.profile.label}${C.reset} ${C.dim}[${ctx.profile.tier}]${C.reset} ${C.dim}(${ctx.providerId})${C.reset}`);
   }
-  console.log(`  ${C.green}✓${C.reset} conta ${ctx.profile.label}: ${ctx.report.stats.accountCount} modelos via /v1/models`);
-  console.log(`  ${C.green}✓${C.reset} models.dev: ${ctx.report.stats.metaCount} catalogados (${ctx.profile.catalogId})${ctx.profile.hasSite ? "" : cacheNote}`);
+  console.log(`  ${C.green}✓${C.reset} ${ctx.profile.label} account: ${ctx.report.stats.accountCount} models via /v1/models`);
+  console.log(`  ${C.green}✓${C.reset} models.dev: ${ctx.report.stats.metaCount} cataloged (${ctx.profile.catalogId})${ctx.profile.hasSite ? "" : cacheNote}`);
   if (ctx.profile.hasSite) {
-    console.log(`  ${C.green}✓${C.reset} site: ${ctx.report.stats.siteCount} cards em ~${Math.ceil(ctx.report.stats.siteCount / 24)} página(s)${cacheNote}`);
+    console.log(`  ${C.green}✓${C.reset} site: ${ctx.report.stats.siteCount} cards across ~${Math.ceil(ctx.report.stats.siteCount / 24)} page(s)${cacheNote}`);
   } else {
-    console.log(`  ${C.dim}site de cards: não aplicável; descoberta por conta + models.dev + sondagem${C.reset}`);
+    console.log(`  ${C.dim}Site cards: not applicable; discovery uses account data, models.dev, and probes.${C.reset}`);
   }
   if (ctx.siteDegraded) {
-    console.log(`  ${C.yellow}!${C.reset} site em modo degradado (SSR variou — parte dos cards veio do fallback RSC, sem badges)`);
+    console.log(`  ${C.yellow}!${C.reset} Site is degraded (SSR varied; some cards came from the RSC fallback without badges).`);
   }
-  console.log(`  ${C.dim}sondagens nesta execução: ${ctx.report.stats.probes}${C.reset}`);
-  // proveniência (offline)
+  console.log(`  ${C.dim}Probes in this run: ${ctx.report.stats.probes}${C.reset}`);
+  // Offline provenance information.
   try {
-    const cfg = readConfig(opts.config ?? `${process.env.HOME}/.config/opencode/opencode.jsonc`, ctx.providerId, ctx.profile.name);
+    const cfg = readConfig(opts.config ?? defaultConfigPath(), ctx.providerId, ctx.profile.name);
     const configured = configuredModels(cfg);
     const managedIds = managedIdSet(ctx.profile);
     const managedConfigured = configured.filter((id) => managedIds.has(normKey(id))).length;
     console.log(
-      `  ${C.dim}${managedConfigured}/${configured.length} configurados gerenciados pelo nimsync (nimsync list --provider ${ctx.providerId})${C.reset}`
+      `  ${C.dim}${managedConfigured}/${configured.length} configured models managed by nimsync (nimsync list --provider ${ctx.providerId})${C.reset}`
     );
   } catch {
-    // proveniência é informativa — nunca derruba o check
+    // Provenance is informational and must not fail the check.
   }
 
   if (opts.json) {
@@ -113,12 +113,12 @@ function printSingleReport(
     removableRows(ctx.report).length +
     deprecatingConfigured(ctx.report).length;
   if (pending === 0) {
-    if (!multi) console.log(`\n${C.green}Tudo em ordem — config sincronizada com o catálogo.${C.reset}`);
+    if (!multi) console.log(`\n${C.green}All clear — config matches the catalog.${C.reset}`);
     return 0;
   }
   if (!multi) {
     console.log(
-      `\n${C.yellow}${pending} mudança(s) pendente(s).${C.reset} Rode ${C.cyan}nimsync update${C.reset} (ou a TUI: ${C.cyan}nimsync${C.reset}).`
+      `\n${C.yellow}${pending} pending change(s).${C.reset} Run ${C.cyan}nimsync update${C.reset} (or the TUI: ${C.cyan}nimsync${C.reset}).`
     );
   }
   return 1;

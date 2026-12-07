@@ -1,5 +1,5 @@
-// Fonte 1: GET /v1/models na API OpenAI-compatible com a chave da conta.
-// A listagem é uma fonte de descoberta; a sondagem continua sendo o veredito.
+// Source 1: GET /v1/models from an OpenAI-compatible API using the account key.
+// Account listings aid discovery; probes still determine route status.
 
 import { NVIDIA_PROFILE, type ProviderProfile } from "../core/profile";
 
@@ -15,7 +15,7 @@ export async function fetchAccountModels(
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
-    throw new Error(`GET /v1/models -> HTTP ${res.status} (chave inválida ou API indisponível)`);
+    throw new Error(`GET /v1/models -> HTTP ${res.status} (invalid key or unavailable API)`);
   }
   const data = (await res.json()) as { data?: Array<{ id?: string }> };
   const ids = (data.data ?? [])
@@ -25,8 +25,8 @@ export async function fetchAccountModels(
 }
 
 /**
- * Sondagem mínima. Respostas inconclusivas (timeout/rede/fila/saldo desconhecido)
- * nunca autorizam remoção. A classificação de morte/saldo pertence ao perfil.
+ * Send a minimal probe. Inconclusive responses (timeout/network/queue/unknown
+ * balance) never authorize removal. Profiles classify unavailable/paid routes.
  */
 export async function probeChatModel(
   apiKey: string,

@@ -1,13 +1,12 @@
-// Leitura/escrita cirúrgica do opencode.jsonc:
-// - parse tolerante a comentários (jsonc-parser)
-// - edições via modify/applyEdits, que preservam o resto do arquivo byte a byte
-//   (incluindo os comentários em pt-BR do usuário)
-// - backup automático antes da primeira escrita + validação pós-edição com
-//   rollback automático se algo sair do trilho
+// Surgical OpenCode JSONC editing:
+// - Parse comments and trailing commas with jsonc-parser.
+// - Use modify/applyEdits to preserve unrelated file content byte for byte.
+// - Back up before writing; validate and roll back automatically on failure.
 
 import { applyEdits, modify, parse, type FormattingOptions } from "jsonc-parser";
 import { copyFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
+import { defaultConfigPath } from "./paths";
 import { addMarker, recordManaged, unrecordManaged } from "./managed";
 import { NVIDIA_PROFILE, type ProfileName, type ProviderProfile } from "./profile";
 import { resolveProfile } from "./resolve";
@@ -17,18 +16,16 @@ export interface OpencodeConfig {
   text: string;
   data: Record<string, unknown>;
   providerId: string;
-  providerBaseURL: string | undefined; // expressão crua (ex.: "{env:NVIDIA_API_URL1}")
+  providerBaseURL: string | undefined; // Raw expression, e.g. "{env:NVIDIA_API_URL1}".
   profile: ProviderProfile;
   warnings: string[];
 }
 
-export function defaultConfigPath(): string {
-  return `${process.env.HOME}/.config/opencode/opencode.jsonc`;
-}
+export { defaultConfigPath };
 
 const FORMATTING: FormattingOptions = { insertSpaces: true, tabSize: 2, eol: "\n" };
 
-/** Localiza o provider do perfil por id preferido, id convencional ou baseURL/env. */
+/** Find a profile's provider by preferred ID, conventional ID, or baseURL. */
 function findProvider(
   data: Record<string, unknown>,
   preferredId: string | undefined,
@@ -44,7 +41,7 @@ function findProvider(
   }
   for (const [id, p] of Object.entries(providers)) {
     const baseURL = p?.settings?.baseURL;
-    // cobre URL real e placeholders {env:NVIDIA_API_URL1}
+    // Match literal URLs and placeholders such as {env:NVIDIA_API_URL1}.
     if (typeof baseURL === "string" && profile.providerUrlPattern.test(baseURL)) {
       return { id, baseURL };
     }
@@ -60,19 +57,19 @@ export function readConfig(
   const text = readFileSync(path, "utf8");
   const data = parse(text) as Record<string, unknown>;
   if (!data || typeof data !== "object") {
-    throw new Error(`não consegui parsear ${path} como JSONC`);
+    throw new Error(`Could not parse ${path} as JSONC.`);
   }
   const profile = resolveProfile(preferredProviderId, profileName);
   const warnings: string[] = [];
   const provider = findProvider(data, preferredProviderId, profile);
   if (!provider) {
     throw new Error(
-      `nenhum provider ${profile.label} encontrado em ${path} (procurei id "${preferredProviderId ?? profile.providerId}" ou baseURL compatível)`
+      `No ${profile.label} provider found in ${path} (looked for ID "${preferredProviderId ?? profile.providerId}" or a matching baseURL).`
     );
   }
   const providers = data.providers as Record<string, unknown>;
   const hasModels = Boolean((providers[provider.id] as { models?: unknown })?.models);
-  if (!hasModels) warnings.push(`provider "${provider.id}" não tem mapa "models" ainda`);
+  if (!hasModels) warnings.push(`Provider "${provider.id}" does not have a "models" map yet.`);
   return { path, text, data, providerId: provider.id, providerBaseURL: provider.baseURL, profile, warnings };
 }
 
@@ -95,8 +92,8 @@ export interface AddSpec {
   context?: number;
   output?: number;
   variants?: string[];
-  credEnv?: string; // se definido, cria settings.apiKey "{env:VAR}" por modelo
-  paid?: boolean; // opt-in pago (--include-paid / toggle p) — apenas informativo
+  credEnv?: string; // When set, add a per-model settings.apiKey reference.
+  paid?: boolean; // Informational opt-in marker for paid routes.
 }
 
 export function buildModelDef(
@@ -106,11 +103,11 @@ export function buildModelDef(
 ): Record<string, unknown> {
   const def: Record<string, unknown> = {
     modelID: spec.id,
-    name: addMarker(spec.name ?? spec.id, profile), // identifica modelos gerenciados no /models
+    name: addMarker(spec.name ?? spec.id, profile), // Mark nimsync-managed models in /models.
   };
   if (spec.credEnv) {
     const settings: Record<string, string> = { apiKey: `{env:${spec.credEnv}}` };
-    if (providerBaseURL) settings.baseURL = providerBaseURL; // preserva a expressão {env:...}
+    if (providerBaseURL) settings.baseURL = providerBaseURL; // Preserve any {env:...} expression.
     def.settings = settings;
   }
   if (spec.context || spec.output) {
@@ -132,8 +129,8 @@ export interface WriteResult {
 }
 
 /**
- * Aplica adições/remoções no mapa models do provider NVIDIA.
- * Valida o resultado (parse + presença/ausência) e faz rollback do backup em caso de falha.
+ * Apply model additions/removals to a provider's models map.
+ * Validate the result and restore the backup if validation fails.
  */
 export function applyConfigEdits(
   path: string,
@@ -158,26 +155,26 @@ export function applyConfigEdits(
     text = applyEdits(text, edits);
   }
 
-  // validação: precisa parsear e refletir as mudanças
+  // Validate that the JSONC parses and reflects the requested changes.
   const after = parse(text) as Record<string, unknown> | undefined;
   const modelsAfter = (after?.providers as Record<string, { models?: Record<string, unknown> }>)?.[
     cfg.providerId
   ]?.models as Record<string, unknown> | undefined;
   const problems: string[] = [];
   if (!after || !modelsAfter) {
-    problems.push("JSONC resultante não parseou");
+    problems.push("Resulting JSONC did not parse.");
   } else {
-    for (const a of adds) if (!(a.id in modelsAfter)) problems.push(`${a.id} não foi inserido`);
-    for (const r of removes) if (r in modelsAfter) problems.push(`${r} não foi removido`);
+    for (const a of adds) if (!(a.id in modelsAfter)) problems.push(`${a.id} was not added.`);
+    for (const r of removes) if (r in modelsAfter) problems.push(`${r} was not removed.`);
   }
   if (problems.length > 0) {
-    // rollback: restaura o backup no lugar (renomeia de volta)
+    // Restore the backup in place.
     renameSync(backup, path);
-    throw new Error(`validação falhou (${problems.join("; ")}) — config restaurada do backup`);
+    throw new Error(`Validation failed (${problems.join("; ")}); config restored from backup.`);
   }
   writeFileSync(path, text);
-  // proveniência: registra adds / esquece removes (só depois da escrita validada)
-  // entry.name = nome BASE (sem marcador) — a exibição é base + NAME_MARKER
+  // Update provenance only after the config write has been validated.
+  // entry.name stores the base name; display adds the provider marker.
   for (const spec of adds) recordManaged(spec.id, spec.name ?? spec.id, "add", cfg.profile);
   for (const r of removes) unrecordManaged(r, cfg.profile);
   return { backup, added: adds.map((a) => a.id), removed: removes };
@@ -196,7 +193,7 @@ function initialProviderDef(profile: ProviderProfile): Record<string, unknown> {
   };
 }
 
-/** Prévia do init sem tocar no arquivo. Null significa que o provider já existe. */
+/** Preview provider initialization without writing; null means it already exists. */
 export function previewProviderInit(
   path: string,
   profile: ProviderProfile,
@@ -204,7 +201,7 @@ export function previewProviderInit(
 ): string | null {
   const text = readFileSync(path, "utf8");
   const data = parse(text) as Record<string, unknown> | undefined;
-  if (!data || typeof data !== "object") throw new Error(`não consegui parsear ${path} como JSONC`);
+  if (!data || typeof data !== "object") throw new Error(`Could not parse ${path} as JSONC.`);
   const providers = data.providers as Record<string, unknown> | undefined;
   if (providers?.[providerId]) return null;
   return applyEdits(
@@ -213,7 +210,7 @@ export function previewProviderInit(
   );
 }
 
-/** Cria somente o bloco do provider; nunca altera um provider já existente. */
+/** Create only the provider block; never modify an existing provider. */
 export function initProvider(
   path: string,
   profile: ProviderProfile,
@@ -229,23 +226,23 @@ export function initProvider(
     models?: Record<string, unknown>;
   }> | undefined)?.[providerId];
   const problems: string[] = [];
-  if (!created) problems.push("provider não foi inserido");
+  if (!created) problems.push("Provider was not added.");
   else {
-    if (created.package !== profile.configPackage) problems.push("package incorreto");
-    if (created.settings?.apiKey !== `{env:${profile.initApiKeyEnv}}`) problems.push("apiKey incorreta");
-    if (profile.configBaseURL && created.settings?.baseURL !== profile.baseURL) problems.push("baseURL incorreta");
-    if (!profile.configBaseURL && created.settings?.baseURL != null) problems.push("baseURL não deveria existir");
-    if (!created.models || Object.keys(created.models).length !== 0) problems.push("models inicial não está vazio");
+    if (created.package !== profile.configPackage) problems.push("Incorrect package.");
+    if (created.settings?.apiKey !== `{env:${profile.initApiKeyEnv}}`) problems.push("Incorrect apiKey reference.");
+    if (profile.configBaseURL && created.settings?.baseURL !== profile.baseURL) problems.push("Incorrect baseURL.");
+    if (!profile.configBaseURL && created.settings?.baseURL != null) problems.push("baseURL should not be present.");
+    if (!created.models || Object.keys(created.models).length !== 0) problems.push("Initial models map is not empty.");
   }
   if (problems.length > 0) {
     renameSync(backup, path);
-    throw new Error(`validação do init falhou (${problems.join("; ")}) — config restaurada do backup`);
+    throw new Error(`Init validation failed (${problems.join("; ")}); config restored from backup.`);
   }
   writeFileSync(path, text);
   return { backup };
 }
 
-/** Mapa id → nome de exibição atual dos modelos configurados no provider. */
+/** Map model IDs to their current display names for a provider. */
 export function configuredNames(cfg: OpencodeConfig): Record<string, string> {
   const providers = cfg.data.providers as Record<string, { models?: Record<string, { name?: string }> }>;
   const models = providers?.[cfg.providerId]?.models ?? {};
@@ -260,8 +257,8 @@ export interface RenameResult {
 }
 
 /**
- * Renomeia o campo `name` de modelos existentes — uma escrita, um backup,
- * validação de cada valor e rollback automático em caso de falha.
+ * Rename existing models in one write with a backup and per-value validation.
+ * Automatically roll back if validation fails.
  */
 export function applyNameRenames(
   path: string,
@@ -276,26 +273,26 @@ export function applyNameRenames(
     const edits = modify(text, [...modelsPath, r.id, "name"], r.name, { formattingOptions: FORMATTING });
     text = applyEdits(text, edits);
   }
-  // validação: parseia e confere nome por nome
+  // Validate the JSONC and check every requested name.
   const after = parse(text) as Record<string, unknown> | undefined;
   const modelsAfter = (after?.providers as Record<string, { models?: Record<string, { name?: string }> }>)?.[
     cfg.providerId
   ]?.models as Record<string, { name?: string }> | undefined;
   const problems: string[] = [];
   if (!after || !modelsAfter) {
-    problems.push("JSONC resultante não parseou");
+    problems.push("Resulting JSONC did not parse.");
   } else {
-    for (const r of renames) if (modelsAfter[r.id]?.name !== r.name) problems.push(`${r.id} não renomeou`);
+    for (const r of renames) if (modelsAfter[r.id]?.name !== r.name) problems.push(`${r.id} was not renamed.`);
   }
   if (problems.length > 0) {
     renameSync(backup, path);
-    throw new Error(`validação de renome falhou (${problems.join("; ")}) — config restaurada do backup`);
+    throw new Error(`Rename validation failed (${problems.join("; ")}); config restored from backup.`);
   }
   writeFileSync(path, text);
   return { backup, renamed: renames };
 }
 
-/** Só para testes: aplica em memória e devolve o texto (usado pelo --dry-run). */
+/** Apply edits in memory and return the preview text. */
 export function previewEdits(cfg: OpencodeConfig, adds: AddSpec[], removes: string[]): string {
   let text = cfg.text;
   const modelsPath = ["providers", cfg.providerId, "models"];
@@ -309,9 +306,9 @@ export function previewEdits(cfg: OpencodeConfig, adds: AddSpec[], removes: stri
   return text;
 }
 
-// ---------- atualização de metadados (refresh-meta) ----------
+// ---------- metadata refresh ----------
 
-/** Mudança de metadados de um modelo já configurado. */
+/** Metadata changes for a model already in the config. */
 export interface MetaUpdate {
   id: string;
   limit?: { context?: number; output?: number };
@@ -324,10 +321,9 @@ export interface MetaUpdateResult {
 }
 
 /**
- * Aplica mudanças de metadados (limit.context/output e variants) nos modelos
- * já configurados. NUNCA toca em `name` (renomeação manual é respeitada) nem
- * em `settings` (chave por modelo). Uma escrita, um backup, validação campo a
- * campo e rollback automático.
+ * Apply metadata updates (limit.context/output and variants) to configured
+ * models. Never change `name` or `settings`; validate every field and roll back
+ * on failure.
  */
 export function applyMetaUpdates(
   path: string,
@@ -349,44 +345,44 @@ export function applyMetaUpdates(
       text = applyEdits(text, edits);
     }
   }
-  // validação: parseia e confere os campos tocados
+  // Validate the JSONC and each field that was changed.
   const after = parse(text) as Record<string, unknown> | undefined;
   const modelsAfter = (after?.providers as Record<string, {
     models?: Record<string, { limit?: { context?: number; output?: number }; variants?: Array<{ id: string }> }>;
   }>)?.[cfg.providerId]?.models;
   const problems: string[] = [];
   if (!after || !modelsAfter) {
-    problems.push("JSONC resultante não parseou");
+    problems.push("Resulting JSONC did not parse.");
   } else {
     for (const u of updates) {
       const m = modelsAfter[u.id];
       if (!m) {
-        problems.push(`${u.id} sumiu da config`);
+        problems.push(`${u.id} is missing from the config.`);
         continue;
       }
       if (u.limit) {
         if (u.limit.context != null && m.limit?.context !== u.limit.context) {
-          problems.push(`${u.id}: limit.context não atualizou`);
+          problems.push(`${u.id}: limit.context was not updated.`);
         }
         if (u.limit.output != null && m.limit?.output !== u.limit.output) {
-          problems.push(`${u.id}: limit.output não atualizou`);
+          problems.push(`${u.id}: limit.output was not updated.`);
         }
       }
       if (u.variants) {
         const got = (m.variants ?? []).map((v) => v.id).join(",");
-        if (got !== u.variants.join(",")) problems.push(`${u.id}: variants não atualizaram`);
+        if (got !== u.variants.join(",")) problems.push(`${u.id}: variants were not updated.`);
       }
     }
   }
   if (problems.length > 0) {
     renameSync(backup, path);
-    throw new Error(`validação dos metadados falhou (${problems.join("; ")}) — config restaurada do backup`);
+    throw new Error(`Metadata validation failed (${problems.join("; ")}); config restored from backup.`);
   }
   writeFileSync(path, text);
   return { backup, updated: updates.map((u) => u.id) };
 }
 
-// ---------- correção de chaves (doctor --fix-keys) ----------
+// ---------- API key repair ----------
 
 export interface ApiKeyStripResult {
   backup: string;
@@ -394,9 +390,9 @@ export interface ApiKeyStripResult {
 }
 
 /**
- * Remove o override `settings.apiKey` dos modelos indicados — eles passam a usar
- * a chave do provider. `settings.baseURL` e o resto do modelo ficam intactos.
- * Uma escrita, um backup, validação modelo a modelo e rollback automático.
+ * Remove per-model `settings.apiKey` overrides so models use the provider key.
+ * Preserve `settings.baseURL` and all other model settings. Back up, validate,
+ * and roll back on failure.
  */
 export function applyApiKeyStrip(
   path: string,
@@ -412,7 +408,7 @@ export function applyApiKeyStrip(
     const edits = modify(text, [...modelsPath, id, "settings", "apiKey"], undefined, { formattingOptions: FORMATTING });
     text = applyEdits(text, edits);
   }
-  // settings que ficou sem nenhum campo (só tinha apiKey) sai junto
+  // Remove settings if apiKey was its only field.
   const mid = parse(text) as Record<string, unknown> | undefined;
   const midModels = (
     mid?.providers as
@@ -427,7 +423,7 @@ export function applyApiKeyStrip(
     }
   }
 
-  // validação: parseia, cada modelo continua lá e sem apiKey própria
+  // Validate that each model remains and has no per-model apiKey.
   const after = parse(text) as Record<string, unknown> | undefined;
   const modelsAfter = (
     after?.providers as
@@ -436,23 +432,23 @@ export function applyApiKeyStrip(
   )?.[cfg.providerId]?.models as Record<string, { settings?: Record<string, unknown> }> | undefined;
   const problems: string[] = [];
   if (!after || !modelsAfter) {
-    problems.push("JSONC resultante não parseou");
+    problems.push("Resulting JSONC did not parse.");
   } else {
     for (const id of modelIds) {
       const m = modelsAfter[id];
-      if (!m) problems.push(`${id} sumiu da config`);
-      else if (m.settings?.apiKey != null) problems.push(`${id}: apiKey não foi removida`);
+      if (!m) problems.push(`${id} is missing from the config.`);
+      else if (m.settings?.apiKey != null) problems.push(`${id}: apiKey was not removed.`);
     }
   }
   if (problems.length > 0) {
     renameSync(backup, path);
-    throw new Error(`validação da correção de chaves falhou (${problems.join("; ")}) — config restaurada do backup`);
+    throw new Error(`Key repair validation failed (${problems.join("; ")}); config restored from backup.`);
   }
   writeFileSync(path, text);
   return { backup, stripped: modelIds };
 }
 
-// ---------- restauração de backup (restore/reset) ----------
+// ---------- backup restore ----------
 
 export interface RestoreResult {
   backup: string;
@@ -461,41 +457,40 @@ export interface RestoreResult {
 }
 
 /**
- * Restaura a config a partir de um backup. Antes de sobrescrever, cria um
- * backup do estado ATUAL (o restore é reversível). Valida o backup antes e o
- * resultado depois; em qualquer problema, volta o estado atual.
+ * Restore a config from a backup after first backing up the current state.
+ * Validate both the backup and restored config; restore the original on failure.
  */
 export function restoreBackup(path: string, backupPath: string): RestoreResult {
   let backupText: string;
   try {
     backupText = readFileSync(backupPath, "utf8");
   } catch {
-    throw new Error(`não consegui ler o backup ${backupPath}`);
+    throw new Error(`Could not read backup ${backupPath}.`);
   }
   const parsed = parse(backupText) as Record<string, unknown> | undefined;
   if (!parsed || typeof parsed !== "object") {
-    throw new Error(`backup inválido (não parseia como JSONC): ${backupPath}`);
+    throw new Error(`Invalid backup (not valid JSONC): ${backupPath}`);
   }
   if (!("providers" in parsed)) {
-    throw new Error(`backup sem a chave "providers" — não parece uma config do OpenCode: ${backupPath}`);
+    throw new Error(`Backup has no "providers" field and does not appear to be an OpenCode config: ${backupPath}`);
   }
-  // backup de segurança do estado atual (permite desfazer o restore)
+  // Back up the current state so this restore can be undone.
   const safety = makeBackup(path);
   try {
     writeFileSync(path, backupText);
   } catch (err) {
-    throw new Error(`falha ao escrever: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`Could not write restored config: ${err instanceof Error ? err.message : String(err)}`);
   }
-  // validação pós-restauração
+  // Validate the restored config.
   const after = parse(readFileSync(path, "utf8")) as Record<string, unknown> | undefined;
   if (!after || typeof after !== "object" || !("providers" in after)) {
-    renameSync(safety, path); // rollback: volta o estado atual
-    throw new Error("config restaurada não parseou — estado anterior recolocado");
+    renameSync(safety, path); // Roll back to the current state.
+    throw new Error("Restored config did not parse; previous state was put back.");
   }
   return { backup: backupPath, restoredFrom: backupPath, safetyBackup: safety };
 }
 
-// ---------- remoção de provider (uninstall) ----------
+// ---------- provider removal ----------
 
 export interface ProviderRemovalResult {
   backup: string;
@@ -504,8 +499,8 @@ export interface ProviderRemovalResult {
 }
 
 /**
- * Remove o bloco `providers.<id>` da config, preservando o resto byte a byte.
- * Backup + validação + rollback automático.
+ * Remove `providers.<id>` while preserving the rest of the config byte for byte.
+ * Back up, validate, and automatically roll back on failure.
  */
 export function removeProviderBlock(
   path: string,
@@ -513,7 +508,7 @@ export function removeProviderBlock(
 ): ProviderRemovalResult | null {
   const text = readFileSync(path, "utf8");
   const data = parse(text) as Record<string, unknown> | undefined;
-  if (!data || typeof data !== "object") throw new Error(`não consegui parsear ${path} como JSONC`);
+  if (!data || typeof data !== "object") throw new Error(`Could not parse ${path} as JSONC.`);
   const providers = data.providers as Record<string, { models?: Record<string, unknown> }> | undefined;
   if (!providers?.[providerId]) return null;
   const modelCount = Object.keys(providers[providerId].models ?? {}).length;
@@ -527,7 +522,7 @@ export function removeProviderBlock(
   const remaining = (parsed?.providers as Record<string, unknown> | undefined) ?? {};
   if (!parsed || providerId in remaining) {
     renameSync(backup, path);
-    throw new Error(`validação da remoção falhou (${providerId} ainda presente) — config restaurada do backup`);
+    throw new Error(`Removal validation failed (${providerId} is still present); config restored from backup.`);
   }
   writeFileSync(path, after);
   return { backup, removed: providerId, modelCount };

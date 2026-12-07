@@ -1,11 +1,11 @@
-// nimsync TUI — revisar e aplicar o report com checkboxes.
-// Teclas: ↑/↓ move · espaço marca/desmarca · a todos os novos · r todos os mortos
-//         p inclui PAGOS (opt-in, recarrega) · c credencial · enter -> confirmação y/n · q sai
+// nimsync TUI — review and apply the report with checkboxes.
+// Keys: ↑/↓ move · space toggle · a all new · r all unavailable
+//       p include paid routes (opt-in, reload) · c key choice · enter preview · q quit
 //
-// SEGURANÇA (lição do incidente de 11/nov: um Enter desavisado aplicou tudo):
-//   - NADA vem pré-marcado: nem novos, nem remoção de mortos
-//   - Enter NÃO aplica direto: mostra o resumo e exige y/n explícito
-//   - PAGO é opt-in: sem 'p', rotas pagas nem aparecem como candidatos
+// Safety:
+//   - Nothing is preselected: neither additions nor removals.
+//   - Enter only opens a summary; applying requires an explicit y/n response.
+//   - Paid routes are opt-in and hidden until 'p' is toggled.
 
 import React, { useState } from "react";
 import { render, Box, Text, useInput, useApp } from "ink";
@@ -31,14 +31,14 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
   const [ctx, setCtx] = useState<Ctx>(initialCtx);
   const [includePaid, setIncludePaid] = useState<Boolean>(opts.includePaid ?? false);
   const [loading, setLoading] = useState(false);
-  const news = addableRows(ctx.report);              // novos prontos (sondagem OK)
-  const deads = removableRows(ctx.report);           // configurados mortos (404/410)
-  const deprec = deprecatingConfigured(ctx.report);  // configurados deprecando
+  const news = addableRows(ctx.report);              // New models confirmed active by probing.
+  const deads = removableRows(ctx.report);           // Configured models confirmed unavailable.
+  const deprec = deprecatingConfigured(ctx.report);  // Configured models being deprecated.
   const [cursor, setCursor] = useState(0);
-  // SEGURANÇA: nada vem pré-marcado — o usuário marca explicitamente o que quer
+  // Nothing is preselected; users explicitly choose changes.
   const [selectedNew, setSelectedNew] = useState<Set<string>>(new Set());
   const [removeDead, setRemoveDead] = useState(false);
-  const [confirming, setConfirming] = useState(false); // enter -> resumo -> y/n
+  const [confirming, setConfirming] = useState(false); // Enter -> summary -> explicit y/n.
   const [dedicated, setDedicated] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,19 +57,19 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
         return;
       }
       if (confirming) {
-        if (input === "y" || input === "Y" || key.return) {
+        if (input === "y" || input === "Y") {
           try {
             const cfg = readConfig(opts.config ?? defaultConfigPath(), opts.provider, opts.profile);
             const adds: AddSpec[] = pendingAdds.map((e) => toSpec(e, dedicated, ctx.profile));
             if (adds.length === 0 && pendingRemoves.length === 0) {
               setConfirming(false);
-              setError("nada selecionado");
+              setError("Nothing is selected.");
               return;
             }
             const res = applyConfigEdits(cfg.path, cfg, adds, pendingRemoves);
             setResult(
-              `config atualizada (+${res.added.length} / -${res.removed.length})\nbackup: ${res.backup}\n` +
-                `rode: opencode service restart`
+              `Config updated (+${res.added.length} / -${res.removed.length})\nBackup: ${res.backup}\n` +
+                `Next: opencode service restart`
             );
           } catch (err) {
             setError(String(err instanceof Error ? err.message : err));
@@ -104,7 +104,7 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
       } else if (input === "c") {
         setDedicated((v) => !v);
       } else if (input === "p") {
-        // opt-in pago: recarrega o report com/sem --include-paid
+        // Paid routes are opt-in; reload the report when toggled.
         if (loading) return;
         setLoading(true);
         setError(null);
@@ -120,7 +120,7 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
           .finally(() => setLoading(false));
       } else if (key.return) {
         if (pendingAdds.length === 0 && pendingRemoves.length === 0) {
-          setError("nada selecionado — marque com espaço (ou a/r) antes de aplicar");
+          setError("Nothing is selected. Use space (or a/r) before applying changes.");
           return;
         }
         setConfirming(true);
@@ -134,29 +134,29 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
         nimsync — {ctx.profile.label} × {ctx.configPath}
       </Text>
       <Text dimColor>
-        conta: {ctx.report.stats.accountCount} · models.dev: {ctx.report.stats.metaCount} · site:{" "}
-        {ctx.report.stats.siteCount} cards · sondagens: {ctx.report.stats.probes}
+        account: {ctx.report.stats.accountCount} · models.dev: {ctx.report.stats.metaCount} · site:{" "}
+        {ctx.report.stats.siteCount} cards · probes: {ctx.report.stats.probes}
       </Text>
 
       <Text bold color="green">
-        {"\n"}NOVOS prontos ({selectedNew.size}/{news.length} marcados):
+        {"\n"}NEW and ready ({selectedNew.size}/{news.length} selected):
       </Text>
-      {news.length === 0 && <Text dimColor> nenhum{!includePaid && ctx.profile.freeFilter ? " (pagos ocultos — 'p' inclui)" : ""}</Text>}
+      {news.length === 0 && <Text dimColor> none{!includePaid && ctx.profile.freeFilter ? " (paid routes hidden; press 'p' to include)" : ""}</Text>}
       {news.slice(0, MAX_LIST).map((r, i) => (
         <Text key={r.id} color={i === cursor ? "cyan" : undefined}>
           {i === cursor ? "❯" : " "} [{selectedNew.has(r.id) ? "x" : " "}] {r.paidModel ? <Text color="magenta">[$] </Text> : null}
           {r.id}
-          <Text dimColor> [{effortValues(r.meta, ctx.profile).join("/") || "sem effort"}]</Text>
+          <Text dimColor> [{effortValues(r.meta, ctx.profile).join("/") || "no effort value"}]</Text>
         </Text>
       ))}
       {news.length > MAX_LIST && (
-        <Text dimColor> +{news.length - MAX_LIST} restantes — use CLI: nimsync update --all</Text>
+        <Text dimColor> +{news.length - MAX_LIST} more — use CLI: nimsync update --all</Text>
       )}
 
       <Text bold color="red">
-        {"\n"}MORTOS — sondagem confirmou ({deads.length}):
+        {"\n"}UNAVAILABLE — confirmed by probes ({deads.length}):
       </Text>
-      {deads.length === 0 && <Text dimColor> nenhum</Text>}
+      {deads.length === 0 && <Text dimColor> none</Text>}
       {deads.map((d) => (
         <Text key={d.id} color="red">
           {" "}  [{removeDead ? "x" : " "}] {d.id} <Text dimColor>— {d.note}</Text>
@@ -164,9 +164,9 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
       ))}
 
       <Text bold color="yellow">
-        {"\n"}DEPRECANDO:
+        {"\n"}DEPRECATION WARNINGS:
       </Text>
-      {deprec.length === 0 && <Text dimColor> nenhum</Text>}
+      {deprec.length === 0 && <Text dimColor> none</Text>}
       {deprec.map((d) => (
         <Text key={d.id} color="yellow">
           {" "}  ~ {d.id}
@@ -179,8 +179,8 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
 
       <Box marginTop={1}>
         <Text>
-          credencial p/ novos: {dedicated
-            ? `dedicada (${ctx.profile.dedicatedKeyPrefix}<modelo>)`
+          Key for new models: {dedicated
+            ? `dedicated (${ctx.profile.dedicatedKeyPrefix}<model>)`
             : `provider (${ctx.profile.envKeys.join("/")})`}
         </Text>
       </Box>
@@ -188,16 +188,16 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
       {confirming && (
         <Box flexDirection="column" borderStyle="round" borderColor="yellow" paddingX={1}>
           <Text bold color="yellow">
-            CONFIRMAR aplicação?
+            CONFIRM APPLY?
           </Text>
-          <Text>  adicionar: {pendingAdds.length ? pendingAdds.map((r) => r.id).join(", ") : "nenhum"}</Text>
-          <Text>  remover:   {pendingRemoves.length ? pendingRemoves.join(", ") : "nenhum"}</Text>
-          <Text dimColor>  (y) aplicar · (n) cancelar</Text>
+          <Text>  Add: {pendingAdds.length ? pendingAdds.map((r) => r.id).join(", ") : "none"}</Text>
+          <Text>  Remove: {pendingRemoves.length ? pendingRemoves.join(", ") : "none"}</Text>
+          <Text dimColor>  (y) apply · (n) cancel</Text>
         </Box>
       )}
 
       {error && (
-        <Text color="red">{"\n"}erro: {error}</Text>
+        <Text color="red">{"\n"}Error: {error}</Text>
       )}
       {result && (
         <Text color="green">{"\n"}✓ {result}</Text>
@@ -205,7 +205,7 @@ function TuiApp({ ctx: initialCtx, opts, reload, onDone }: Props) {
 
       <Box marginTop={1}>
         <Text dimColor>
-          ↑/↓ move · espaço marca · a todos novos · r todos mortos · p pagos {includePaid ? "ON" : "off"} · c credencial · enter confirma · q sai
+          ↑/↓ move · space toggle · a all new · r all unavailable · p paid {includePaid ? "ON" : "off"} · c key choice · enter preview · q quit
         </Text>
       </Box>
     </Box>

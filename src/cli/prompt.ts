@@ -1,23 +1,22 @@
-// Confirmação de escrita compartilhada pelos comandos de mutação.
+// Shared write confirmation for mutating commands.
 //
-// Regras (as mesmas do `update`):
-//   - `--yes`      → aplica sem perguntar
-//   - `--json`     → imprime SÓ o plano em JSON e NÃO escreve
-//   - `--dry-run`  → imprime o plano e NÃO escreve
-//   - TTY         → pergunta (s = sim, qualquer outra coisa = não)
-//   - sem TTY     → não escreve: avisa para usar --yes (nunca "aperta enter"
-//                    e aplica sozinho por engano)
+// Rules:
+//   - `--yes`     applies without prompting
+//   - `--json`    prints only the plan and never writes
+//   - `--dry-run` previews and never writes
+//   - TTY         asks for confirmation (`y` accepts)
+//   - no TTY      refuses to write unless `--yes` is provided
 
 import { stdin } from "node:process";
 import { C } from "../core/context";
 import type { CliOptions } from "../types";
 
-/** true = pode escrever; false = cancelado (nada foi tocado). */
+/** Returns true when changes may be written. */
 export async function confirmWrite(opts: CliOptions, prompt: string): Promise<boolean> {
   if (opts.yes) return true;
   if (!stdin.isTTY) {
     console.error(
-      `${C.yellow}modo não-interativo:${C.reset} rode de novo com ${C.cyan}--yes${C.reset} para confirmar a escrita.`
+      `${C.yellow}Non-interactive mode:${C.reset} rerun with ${C.cyan}--yes${C.reset} to confirm the write.`
     );
     return false;
   }
@@ -34,7 +33,7 @@ export async function confirmWrite(opts: CliOptions, prompt: string): Promise<bo
       };
       rl.once("close", () => finish(false));
       rl.question(prompt).then(
-        (a) => finish(/^s/i.test(a.trim())),
+        (a) => finish(/^y/i.test(a.trim())),
         () => finish(false)
       );
     });
@@ -43,7 +42,7 @@ export async function confirmWrite(opts: CliOptions, prompt: string): Promise<bo
   }
 }
 
-/** Imprime um objeto em JSON (modo --json) — nada de texto humano ao lado. */
+/** Print a JSON object without surrounding human-readable text. */
 export function printJson(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }

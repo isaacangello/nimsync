@@ -1,21 +1,19 @@
-// nimsync restore (alias: reset) — volta a config a um backup anterior.
+// nimsync restore (alias: reset) — restore the config from a previous backup.
 //
-// Os backups são os arquivos `opencode.jsonc.bak-nimsync-<ts>` que o nimsync
-// cria antes de cada escrita. O comando lista os disponíveis e restaura o
-// escolhido.
+// Backups use `opencode.jsonc.bak-nimsync-<timestamp>` and are created before
+// every write. This command lists them and restores the selected backup.
 //
-// Segurança: antes de sobrescrever a config atual, o nimsync cria OUTRO backup
-// (o estado atual) — ou seja, o próprio restore é reversível.
+// Safety: create a backup of the current config before restoring, so the
+// restore operation can itself be undone.
 //
-// A proveniência (managed.json) NÃO é tocada: ela tolera dessincronia (modelo
-// gerenciado que não está na config é simplesmente ignorado).
+// Provenance (managed.json) is not changed; models absent from the config are ignored.
 //
-// exit 0 = restaurado/listado | 1 = erro de uso | 2 = erro
+// exit 0 = restored/listed | 1 = usage error | 2 = error
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import { parse } from "jsonc-parser";
-import { restoreBackup } from "../core/config";
+import { defaultConfigPath, restoreBackup } from "../core/config";
 import { C } from "../core/context";
 import { confirmWrite, printJson } from "./prompt";
 import type { CliOptions } from "../types";
@@ -30,14 +28,14 @@ export interface BackupInfo {
 }
 
 export async function runRestore(opts: CliOptions): Promise<number> {
-  const configPath = opts.config ?? defaultPath();
+  const configPath = opts.config ?? defaultConfigPath();
   if (!existsSync(configPath)) {
-    console.error(`config não encontrada: ${configPath}`);
+    console.error(`Config not found: ${configPath}`);
     return 2;
   }
   const backups = listBackups(configPath);
 
-  // ---- só listar
+  // ---- list backups only
   if (opts.listOnly) {
     if (opts.json) {
       printJson({ command: "restore", config: configPath, backups, written: false });
@@ -48,18 +46,18 @@ export async function runRestore(opts: CliOptions): Promise<number> {
   }
 
   if (backups.length === 0) {
-    console.error(`nenhum backup encontrado para ${configPath}`);
-    console.error(`${C.dim}esperado: ${basename(configPath)}.bak-nimsync-<timestamp>${C.reset}`);
+    console.error(`No backups found for ${configPath}`);
+    console.error(`${C.dim}Expected: ${basename(configPath)}.bak-nimsync-<timestamp>${C.reset}`);
     return 2;
   }
 
-  // ---- escolhe o backup
+  // ---- choose the backup
   let chosen: BackupInfo | undefined;
   if (opts.backup) {
     const wanted = opts.backup.trim();
     chosen = backups.find((b) => b.id === wanted || b.path === wanted || basename(b.path) === wanted);
     if (!chosen && existsSync(wanted)) {
-      // caminho absoluto/incompleto: aceita se existir e for um arquivo
+      // Accept an existing absolute or partial path.
       chosen = {
         path: wanted,
         id: basename(wanted).replace(/^.*\.bak-nimsync-/, ""),
@@ -70,21 +68,21 @@ export async function runRestore(opts: CliOptions): Promise<number> {
       };
     }
     if (!chosen) {
-      console.error(`${C.red}backup não encontrado:${C.reset} ${wanted}`);
+      console.error(`${C.red}Backup not found:${C.reset} ${wanted}`);
       printBackups(backups, configPath);
       return 1;
     }
   } else if (opts.latest) {
-    chosen = backups[0]; // já vem em ordem (mais recente primeiro)
+    chosen = backups[0]; // Already sorted newest first.
   } else {
     printBackups(backups, configPath);
-    console.error(`\n${C.dim}escolha um: nimsync restore --backup <id> | --latest | --list${C.reset}`);
+    console.error(`\n${C.dim}Choose one: nimsync restore --backup <id> | --latest | --list${C.reset}`);
     return 1;
   }
 
   const current = summarize(configPath);
 
-  // ---- modo --json: só o plano, nada é escrito
+  // ---- --json mode: print the plan without writing
   if (opts.json) {
     printJson({
       command: "restore",
@@ -98,29 +96,29 @@ export async function runRestore(opts: CliOptions): Promise<number> {
   }
 
   console.log(`${C.bold}nimsync restore${C.reset} — ${configPath}`);
-  console.log(`  ${C.dim}atual:${C.reset} ${current.providers} provider(s), ${current.models} modelo(s)`);
-  console.log(`  ${C.dim}backup:${C.reset} ${chosen.path} ${C.dim}(${chosen.providers} provider(s), ${chosen.models} modelo(s))${C.reset}`);
+  console.log(`  ${C.dim}Current:${C.reset} ${current.providers} provider(s), ${current.models} model(s)`);
+  console.log(`  ${C.dim}Backup:${C.reset} ${chosen.path} ${C.dim}(${chosen.providers} provider(s), ${chosen.models} model(s))${C.reset}`);
 
   if (opts.dryRun) {
-    console.log(`\n${C.dim}--- dry-run: nada foi escrito ---${C.reset}`);
+    console.log(`\n${C.dim}--- dry run: nothing was written ---${C.reset}`);
     return 0;
   }
 
-  if (!(await confirmWrite(opts, `Restaurar este backup? (s/n) `))) {
-    console.log(`${C.dim}cancelado — nada foi escrito.${C.reset}`);
+  if (!(await confirmWrite(opts, `Restore this backup? (y/n) `))) {
+    console.log(`${C.dim}Canceled; nothing was written.${C.reset}`);
     return 1;
   }
 
   const result = restoreBackup(configPath, chosen.path);
   const after = summarize(configPath);
-  console.log(`${C.green}✓ config restaurada${C.reset} — ${after.providers} provider(s), ${after.models} modelo(s)`);
-  console.log(`  ${C.dim}backup de segurança (estado anterior): ${result.safetyBackup}${C.reset}`);
-  console.log(`  ${C.dim}proveniência (managed.json) não foi alterada${C.reset}`);
-  console.log(`\n${C.dim}próximo passo: opencode service restart${C.reset}`);
+  console.log(`${C.green}✓ Config restored${C.reset} — ${after.providers} provider(s), ${after.models} model(s)`);
+  console.log(`  ${C.dim}Safety backup of the previous config: ${result.safetyBackup}${C.reset}`);
+  console.log(`  ${C.dim}Provenance (managed.json) was not changed.${C.reset}`);
+  console.log(`\n${C.dim}Next step: restart the OpenCode service.${C.reset}`);
   return 0;
 }
 
-/** Backups da config, do mais recente para o mais antigo. */
+/** Return config backups from newest to oldest. */
 export function listBackups(configPath: string): BackupInfo[] {
   const dir = dirname(configPath);
   const base = basename(configPath);
@@ -132,7 +130,7 @@ export function listBackups(configPath: string): BackupInfo[] {
   }
   const out: BackupInfo[] = [];
   for (const name of names) {
-    // opencode.jsonc.bak-nimsync-20261119175252  (e o legado .bak-nvidia-<ts>)
+    // Match current nimsync backups and legacy .bak-nvidia backups.
     const m = name.match(/^.*\.bak-(?:nimsync|nvidia)-([0-9]{8,14})\.?$/);
     if (!m) continue;
     const path = join(dir, name);
@@ -158,25 +156,25 @@ export function listBackups(configPath: string): BackupInfo[] {
 
 function printBackups(backups: BackupInfo[], configPath: string): void {
   const current = summarize(configPath);
-  console.log(`${C.bold}nimsync restore${C.reset} — backups de ${configPath}`);
-  console.log(`  ${C.dim}atual: ${current.providers} provider(s), ${current.models} modelo(s)${C.reset}\n`);
+  console.log(`${C.bold}nimsync restore${C.reset} — backups for ${configPath}`);
+  console.log(`  ${C.dim}Current: ${current.providers} provider(s), ${current.models} model(s)${C.reset}\n`);
   if (backups.length === 0) {
-    console.log(`  ${C.dim}nenhum backup encontrado${C.reset}`);
+    console.log(`  ${C.dim}No backups found.${C.reset}`);
     return;
   }
   for (const b of backups) {
     const when = b.mtime.slice(0, 16).replace("T", " ");
     const diff =
-      b.models === current.models ? "" : ` ${C.yellow}(≠ atual: ${current.models})${C.reset}`;
+      b.models === current.models ? "" : ` ${C.yellow}(≠ current: ${current.models})${C.reset}`;
     console.log(
-      `  ${C.bold}${b.id}${C.reset} ${C.dim}${when}${C.reset} ${C.dim}${b.providers} provider(s) · ${b.models} modelo(s)${C.reset}${diff}`
+      `  ${C.bold}${b.id}${C.reset} ${C.dim}${when}${C.reset} ${C.dim}${b.providers} provider(s) · ${b.models} model(s)${C.reset}${diff}`
     );
     console.log(`      ${C.dim}${b.path}${C.reset}`);
   }
   console.log(`\n${C.dim}nimsync restore --backup <id> | --latest | --list${C.reset}`);
 }
 
-/** providers e modelos de um arquivo de config (contagem simples, tolerante). */
+/** Count providers and models in a config file; tolerate malformed input. */
 function summarize(path: string): { providers: number; models: number } {
   try {
     const data = parse(readFileSync(path, "utf8")) as {
@@ -189,8 +187,4 @@ function summarize(path: string): { providers: number; models: number } {
   } catch {
     return { providers: 0, models: 0 };
   }
-}
-
-function defaultPath(): string {
-  return `${process.env.HOME}/.config/opencode/opencode.jsonc`;
 }
