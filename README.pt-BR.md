@@ -74,9 +74,11 @@ ln -sf "$(pwd)/src/index.ts" ~/.local/bin/nimsync   # comando global
 | `nimsync uninstall --provider <id>` | remove o bloco do provider + proveniência (e desregistra perfil custom) | sim, com backup |
 | `nimsync list` | origem e marcador dos modelos configurados | não |
 | `nimsync doctor` | request mínima por modelo configurado (chave, latência, rota/alias) | não |
+| `nimsync doctor --fix-keys nvidia` | modelos sem chave passam a usar a chave padrão do provider (o override do modelo é removido) | sim, com backup |
+| `nimsync doctor --fix-keys empty` | declara os nomes de chave ausentes como exports vazios no `~/.zshrc` (você preenche) | sim (`~/.zshrc`) |
 | `nimsync-stats` | downloads do GitHub Releases, stars/forks e métricas de adoção no AUR | não |
 
-Flags: `--profile <nvidia|google|groq|openrouter|aihubmix|custom>` · `--config <path>` · `--provider <id>` · `--refresh` · `--include-paid` · `--json` · `--dry-run` · `--yes` · `--all` · `--no-probe` · `--allow-lower` · `--timeout-ms <n>` · `--backup <id>` · `--latest` · `--list`. O perfil default é `nvidia`; `--provider <id>` também infere o perfil automaticamente.
+Flags: `--profile <nvidia|google|groq|openrouter|aihubmix|custom>` · `--config <path>` · `--provider <id>` · `--refresh` · `--include-paid` · `--json` · `--dry-run` · `--yes` · `--all` · `--no-probe` · `--allow-lower` · `--timeout-ms <n>` · `--backup <id>` · `--latest` · `--list` · `--fix-keys <nvidia\|empty>`. O perfil default é `nvidia`; `--provider <id>` também infere o perfil automaticamente.
 
 > `--json` sempre imprime o **plano** e nunca escreve; use `--yes` para aplicar sem a pergunta interativa.
 
@@ -162,6 +164,22 @@ Regras embutidas nesses comandos:
 - O `restore` valida que o backup parseia e tem a chave `providers`; se algo estiver errado, o estado atual é recolocado.
 - O `uninstall` nunca mexe na sua chave no `~/.zshrc` — ela continua sendo sua.
 
+### Chaves faltando (`doctor --fix-keys`)
+
+Um modelo pode sobrescrever a chave do provider com a sua própria `settings.apiKey` (ex.: `{env:NVIDIA_KEY_GLM_53_FLASH}`). Quando essa env não existe — nem em `process.env` nem no `~/.zshrc` — o `doctor` reporta `sem chave` (ausente) ou `vazia` (declarada, mas sem valor), em vez de estourar um erro genérico. Duas saídas:
+
+```bash
+nimsync doctor --fix-keys nvidia   # o modelo passa a usar a chave padrão do provider:
+                                   # o override do modelo que não resolve é removido (com backup)
+nimsync doctor --fix-keys empty    # declara `export NOME=""` no ~/.zshrc para cada nome
+                                   # ausente — você preenche os valores
+```
+
+Os dois modos mostram o plano antes de escrever (`--dry-run` para conferir, `--yes` para pular a pergunta) e depois testam de novo os modelos afetados. No fim, o doctor lista os **nomes** das chaves com o estado de cada uma e os que já existem no `~/.zshrc` — os valores saem sempre mascarados (`nvapi-…LEK3`), nunca completos.
+
+- `nvidia` é o conserto rápido quando a chave do provider funciona: qualquer override apontando para uma env ausente é removido e o modelo herda a chave do provider (`NVIDIA_API_KEY`, no caso da NVIDIA). Se a chave do próprio provider estiver faltando, o `empty` é sugerido — tirar o override não ajudaria.
+- `empty` só adiciona nomes que ainda não existem: nada é sobrescrito e nenhum valor é inventado. Preencha e recarregue com `source ~/.zshrc` (ou reinicie o daemon do OpenCode, que resolve `{env:...}` na inicialização).
+
 ### Estatísticas de adoção e downloads
 
 Execute `nimsync-stats` para ver downloads do GitHub Releases (total e por asset), stars/forks do repositório e votos/popularidade/out-of-date no AUR. Use `nimsync-stats --watch` para atualizar a cada 60 segundos. O comando requer `gh` (GitHub CLI), `jq` e `curl`.
@@ -197,6 +215,7 @@ Em um checkout do código-fonte, você também pode usar `bun run stats`.
 - Timeout e rate-limit nunca removem nada.
 - O `restore` é reversível: o estado atual é salvo antes do arquivo antigo voltar.
 - O `uninstall` remove o bloco do provider, a proveniência e (em perfil custom) o registro — nunca a sua chave de API.
+- O `doctor --fix-keys` ou remove uma `settings.apiKey` de modelo (que passa a usar a chave do provider) ou adiciona linhas `export NOME=""` vazias no `~/.zshrc` — nunca inventa, sobrescreve ou imprime um valor de chave.
 - Proveniência separada por provider em `~/.local/state/nimsync/managed.json` (`aihubmix:<id>`; entradas NVIDIA legadas continuam sem prefixo; providers custom usam `custom:<provider-id>:<id>`); perfis custom em `~/.local/state/nimsync/profiles.json`.
 
 ## Releases e versionamento

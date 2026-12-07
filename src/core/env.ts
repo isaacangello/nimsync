@@ -7,6 +7,8 @@ import { homedir } from "node:os";
 
 let zshrcCache: Map<string, string> | null = null;
 
+// Mapa com TODAS as exports declaradas — inclusive as de valor vazio
+// (`export FOO=`), que ficam distintas de "nunca declarada".
 function parseZshrc(): Map<string, string> {
   const map = new Map<string, string>();
   try {
@@ -24,7 +26,7 @@ function parseZshrc(): Map<string, string> {
         const hash = value.indexOf(" #");
         if (hash >= 0) value = value.slice(0, hash).trim();
       }
-      if (value) map.set(m[1], value);
+      map.set(m[1], value); // vazio conta como declarada
     }
   } catch {
     // sem ~/.zshrc ou ilegível: segue o baile só com process.env
@@ -44,6 +46,25 @@ export function resolveEnv(name: string): string | undefined {
   const fromZshrc = zshrc().get(name);
   if (fromZshrc && fromZshrc.trim()) return fromZshrc.trim();
   return undefined;
+}
+
+/**
+ * Valor CRU declarado no ~/.zshrc — diferente de resolveEnv: devolve "" quando
+ * a export existe mas está vazia (chave "declarada, não preenchida"), e
+ * undefined quando o nome não está no arquivo.
+ */
+export function zshrcValue(name: string): string | undefined {
+  return zshrc().get(name);
+}
+
+/** Nomes de todas as exports declaradas no ~/.zshrc (a chave nunca é devolvida aqui). */
+export function zshrcExportNames(): string[] {
+  return [...zshrc().keys()];
+}
+
+/** Esquece o parse do ~/.zshrc — necessário depois de escrever novas exports. */
+export function clearZshrcCache(): void {
+  zshrcCache = null;
 }
 
 /** Resolve strings de config do tipo "{env:NOME}" para o valor real. */

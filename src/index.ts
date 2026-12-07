@@ -32,6 +32,8 @@ COMANDOS
   uninstall       remove um provider da config (+ proveniência e perfil custom)
   list            modelos configurados com origem (offline; não escreve)
   doctor          request mínima para cada modelo configurado (chave, latência, rota)
+                  --fix-keys nvidia  modelos sem chave passam a usar a chave do provider
+                  --fix-keys empty   declara as chaves (vazias) no ~/.zshrc
 
 PROVIDERS BUILT-IN
   nvidia       free      NVIDIA NIM trial (build.nvidia.com)        marcador " ·NIM"
@@ -57,6 +59,9 @@ FLAGS
   --backup <id>      restore: timestamp do backup (ex: 20261119175252) ou caminho
   --latest           restore: usa o backup mais recente
   --list             restore: só lista os backups disponíveis
+  --fix-keys <modo>  doctor: corrige modelos sem chave — nvidia (usa a chave padrão
+                     do provider, remove o override do modelo) · empty (declara
+                     export VAZIO no ~/.zshrc e mostra os nomes das chaves)
 
 CRUD DE MODELOS
   nimsync add <id...>      adiciona por ID (sonda obrigatória; --no-probe pula)
@@ -101,6 +106,7 @@ function parseArgs(argv: string[]): {
     "--key-env",
     "--marker",
     "--backup",
+    "--fix-keys",
   ]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -126,7 +132,12 @@ function parseArgs(argv: string[]): {
       else if (a === "--key-env") opts.keyEnv = value;
       else if (a === "--marker") opts.marker = value;
       else if (a === "--backup") opts.backup = value;
-      else if (a === "--timeout-ms") {
+      else if (a === "--fix-keys") {
+        if (value !== "nvidia" && value !== "empty") {
+          throw new Error(`--fix-keys exige nvidia|empty (recebi: ${value})`);
+        }
+        opts.fixKeys = value;
+      } else if (a === "--timeout-ms") {
         const timeout = Number(value);
         if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("--timeout-ms deve ser um número positivo");
         opts.timeoutMs = timeout;

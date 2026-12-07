@@ -386,6 +386,72 @@ export function applyMetaUpdates(
   return { backup, updated: updates.map((u) => u.id) };
 }
 
+// ---------- correção de chaves (doctor --fix-keys) ----------
+
+export interface ApiKeyStripResult {
+  backup: string;
+  stripped: string[];
+}
+
+/**
+ * Remove o override `settings.apiKey` dos modelos indicados — eles passam a usar
+ * a chave do provider. `settings.baseURL` e o resto do modelo ficam intactos.
+ * Uma escrita, um backup, validação modelo a modelo e rollback automático.
+ */
+export function applyApiKeyStrip(
+  path: string,
+  cfg: OpencodeConfig,
+  modelIds: string[]
+): ApiKeyStripResult | null {
+  if (modelIds.length === 0) return null;
+  const backup = makeBackup(path);
+  let text = cfg.text;
+  const modelsPath = ["providers", cfg.providerId, "models"];
+
+  for (const id of modelIds) {
+    const edits = modify(text, [...modelsPath, id, "settings", "apiKey"], undefined, { formattingOptions: FORMATTING });
+    text = applyEdits(text, edits);
+  }
+  // settings que ficou sem nenhum campo (só tinha apiKey) sai junto
+  const mid = parse(text) as Record<string, unknown> | undefined;
+  const midModels = (
+    mid?.providers as
+      | Record<string, { models?: Record<string, { settings?: Record<string, unknown> }> }>
+      | undefined
+  )?.[cfg.providerId]?.models;
+  for (const id of modelIds) {
+    const settings = midModels?.[id]?.settings;
+    if (settings && Object.keys(settings).length === 0) {
+      const edits = modify(text, [...modelsPath, id, "settings"], undefined, { formattingOptions: FORMATTING });
+      text = applyEdits(text, edits);
+    }
+  }
+
+  // validação: parseia, cada modelo continua lá e sem apiKey própria
+  const after = parse(text) as Record<string, unknown> | undefined;
+  const modelsAfter = (
+    after?.providers as
+      | Record<string, { models?: Record<string, { settings?: Record<string, unknown> }> }>
+      | undefined
+  )?.[cfg.providerId]?.models as Record<string, { settings?: Record<string, unknown> }> | undefined;
+  const problems: string[] = [];
+  if (!after || !modelsAfter) {
+    problems.push("JSONC resultante não parseou");
+  } else {
+    for (const id of modelIds) {
+      const m = modelsAfter[id];
+      if (!m) problems.push(`${id} sumiu da config`);
+      else if (m.settings?.apiKey != null) problems.push(`${id}: apiKey não foi removida`);
+    }
+  }
+  if (problems.length > 0) {
+    renameSync(backup, path);
+    throw new Error(`validação da correção de chaves falhou (${problems.join("; ")}) — config restaurada do backup`);
+  }
+  writeFileSync(path, text);
+  return { backup, stripped: modelIds };
+}
+
 // ---------- restauração de backup (restore/reset) ----------
 
 export interface RestoreResult {

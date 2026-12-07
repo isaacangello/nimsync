@@ -125,4 +125,10 @@ export interface CliOptions {
   listOnly?: boolean;
   /** refresh-meta: permite REDUZIR limites (por padrão só amplia) */
   allowLower?: boolean;
+  /**
+   * doctor --fix-keys: corrige modelos com chave pendente.
+   *   "nvidia" → usa a chave padrão do provider (remove o override do modelo)
+   *   "empty"  → declara `export NOME=""` no ~/.zshrc para cada chave ausente
+   */
+  fixKeys?: "nvidia" | "empty";
 }
