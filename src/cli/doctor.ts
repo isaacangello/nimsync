@@ -13,6 +13,7 @@
 
 import { applyApiKeyStrip, defaultConfigPath, readConfig } from "../core/config";
 import { resolvePlaceholder } from "../core/env";
+import { stdout } from "node:process";
 import {
   declareEmptyKeys,
   envNameOf,
@@ -61,8 +62,12 @@ export async function runDoctor(opts: CliOptions): Promise<number> {
 
   console.log(`${C.bold}nimsync doctor${C.reset} — ${ids.length} modelo(s) em ${cfg.providerId} (timeout ${timeoutMs / 1000}s cada)`);
 
+  // A linha de cada modelo sai NO MOMENTO em que ele responde: com a fila do
+  // trial, uma request pode levar o timeout inteiro, e um relatório que só
+  // aparecesse no final daria a impressão de terminal travado.
   const rows: Row[] = [];
-  for (const id of ids) {
+  const width = Math.max(...ids.map((id) => id.length), 10);
+  for (const [i, id] of ids.entries()) {
     const def = models[id] ?? {};
     const providerKey = provider?.settings?.apiKey;
     const override = def.settings?.apiKey; // string | undefined (undefined = herda o provider)
@@ -70,7 +75,9 @@ export async function runDoctor(opts: CliOptions): Promise<number> {
     const apiKey = resolvePlaceholder(rawKey) ?? "";
 
     if (!apiKey) {
-      rows.push(keyProblemRow(id, rawKey, override));
+      const row = keyProblemRow(id, rawKey, override);
+      rows.push(row);
+      printRow(row, width);
       continue;
     }
 
@@ -79,55 +86,13 @@ export async function runDoctor(opts: CliOptions): Promise<number> {
       cfg.profile.baseURL;
     const upstreamId = def.modelID ?? id;
 
+    progress(i + 1, ids.length, id);
     const start = performance.now();
-    try {
-      const res = await fetch(`${baseURL.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model: upstreamId,
-          messages: [{ role: "user", content: "Reply with exactly: OK" }],
-          max_tokens: 64,
-          temperature: 0.6,
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const ms = Math.round(performance.now() - start);
-      if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { model?: string };
-        const alias = body.model && body.model !== upstreamId ? ` · serve ${body.model}` : "";
-        rows.push({ id, status: "OK", ms, detail: `HTTP 200${alias}` });
-      } else {
-        const body = (await res.text()).slice(0, 120).replace(/\s+/g, " ");
-        rows.push({ id, status: "erro", ms, detail: `HTTP ${res.status} — ${body}` });
-      }
-    } catch (err) {
-      const ms = Math.round(performance.now() - start);
-      const isTimeout = err instanceof Error && err.name === "TimeoutError";
-      rows.push({
-        id,
-        status: isTimeout ? "timeout" : "erro",
-        ms,
-        detail: isTimeout ? `sem resposta em ${timeoutMs / 1000}s (fila do trial ou rota morta)` : String(err).slice(0, 120),
-      });
-    }
+    const row = await probeModel(id, upstreamId, baseURL, apiKey, timeoutMs, start);
+    rows.push(row);
+    printRow(row, width);
   }
-
-  // tabela
-  console.log("");
-  const width = Math.max(...rows.map((r) => r.id.length), 10);
-  for (const r of rows) {
-    const color =
-      r.status === "OK"
-        ? C.green
-        : r.status === "timeout" || r.status === "vazia"
-          ? C.yellow
-          : r.status === "sem chave"
-            ? C.dim
-            : C.red;
-    const ms = r.ms > 0 ? `${(r.ms / 1000).toFixed(1)}s` : "  - ";
-    console.log(`  ${r.id.padEnd(width)}  ${color}${r.status.padEnd(9)}${C.reset} ${ms.padStart(7)}  ${C.dim}${r.detail}${C.reset}`);
-  }
+  clearProgress();
 
   const ok = rows.filter((r) => r.status === "OK").length;
   const bad = rows.length - ok;
@@ -151,6 +116,79 @@ export async function runDoctor(opts: CliOptions): Promise<number> {
   return bad > 0 ? 1 : 0;
 }
 
+/** Request mínima para um modelo — devolve a linha do relatório. */
+async function probeModel(
+  id: string,
+  upstreamId: string,
+  baseURL: string,
+  apiKey: string,
+  timeoutMs: number,
+  start: number
+): Promise<Row> {
+  try {
+    const res = await fetch(`${baseURL.replace(/\/$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model: upstreamId,
+        messages: [{ role: "user", content: "Reply with exactly: OK" }],
+        max_tokens: 64,
+        temperature: 0.6,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const ms = Math.round(performance.now() - start);
+    if (res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { model?: string };
+      const alias = body.model && body.model !== upstreamId ? ` · serve ${body.model}` : "";
+      return { id, status: "OK", ms, detail: `HTTP 200${alias}` };
+    }
+    const body = (await res.text()).slice(0, 120).replace(/\s+/g, " ");
+    return { id, status: "erro", ms, detail: `HTTP ${res.status} — ${body}` };
+  } catch (err) {
+    const ms = Math.round(performance.now() - start);
+    const isTimeout = err instanceof Error && err.name === "TimeoutError";
+    return {
+      id,
+      status: isTimeout ? "timeout" : "erro",
+      ms,
+      detail: isTimeout
+        ? `sem resposta em ${timeoutMs / 1000}s (fila do trial ou rota morta; use --timeout-ms para mudar)`
+        : String(err).slice(0, 120),
+    };
+  }
+}
+
+/** Imprime uma linha do resultado (o relatório é incremental). */
+function printRow(row: Row, width: number): void {
+  clearProgress();
+  const color =
+    row.status === "OK"
+      ? C.green
+      : row.status === "timeout" || row.status === "vazia"
+        ? C.yellow
+        : row.status === "sem chave"
+          ? C.dim
+          : C.red;
+  const ms = row.ms > 0 ? `${(row.ms / 1000).toFixed(1)}s` : "  - ";
+  console.log(
+    `  ${row.id.padEnd(width)}  ${color}${row.status.padEnd(9)}${C.reset} ${ms.padStart(7)}  ${C.dim}${row.detail}${C.reset}`
+  );
+}
+
+/** Mostra qual modelo está sendo testado (TTY: linha única; pipe: uma linha). */
+function progress(current: number, total: number, id: string): void {
+  if (stdout.isTTY) {
+    stdout.write(`  ${C.dim}⟳ ${current}/${total} testando ${id}…${C.reset}\x1b[K`);
+  } else {
+    console.log(`  ${C.dim}⟳ ${current}/${total} testando ${id}…${C.reset}`);
+  }
+}
+
+/** Apaga a linha de progresso (só existe em TTY). */
+function clearProgress(): void {
+  if (stdout.isTTY) stdout.write("\r\x1b[K");
+}
 /** Linha do relatório para um modelo cuja chave não resolve. */
 function keyProblemRow(id: string, rawKey: string, override: string | undefined): Row {
   if (!rawKey.trim()) {
@@ -236,6 +274,9 @@ async function runKeyFix(opts: CliOptions, cfg: ReturnType<typeof readConfig>): 
     const label = defaultKeyLabel(keyEntries(provider, cfg.providerId));
     console.log(
       `${C.green}✓ ${result?.stripped.length ?? 0} modelo(s) agora usam a chave do provider${label ? ` (${label})` : ""}${C.reset} — backup: ${C.dim}${result?.backup}${C.reset}`
+    );
+    console.log(
+      `  ${C.dim}atenção: vários modelos passam a dividir a mesma chave — timeout agora costuma ser fila do trial, não chave quebrada${C.reset}`
     );
   } else {
     const result = declareEmptyKeys(plan.actions);

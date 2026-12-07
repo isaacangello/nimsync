@@ -73,7 +73,7 @@ ln -sf "$(pwd)/src/index.ts" ~/.local/bin/nimsync   # comando global
 | `nimsync reset` | alias de `restore` | sim, com backup |
 | `nimsync uninstall --provider <id>` | remove o bloco do provider + proveniência (e desregistra perfil custom) | sim, com backup |
 | `nimsync list` | origem e marcador dos modelos configurados | não |
-| `nimsync doctor` | request mínima por modelo configurado (chave, latência, rota/alias) | não |
+| `nimsync doctor` | request mínima por modelo configurado (chave, latência, rota/alias); a linha de cada modelo sai conforme ele responde | não |
 | `nimsync doctor --fix-keys nvidia` | modelos sem chave passam a usar a chave padrão do provider (o override do modelo é removido) | sim, com backup |
 | `nimsync doctor --fix-keys empty` | declara os nomes de chave ausentes como exports vazios no `~/.zshrc` (você preenche) | sim (`~/.zshrc`) |
 | `nimsync-stats` | downloads do GitHub Releases, stars/forks e métricas de adoção no AUR | não |
