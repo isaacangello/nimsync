@@ -4,6 +4,14 @@
 
 ## [Não lançado]
 
+## [0.7.1] - 2026-12-07
+
+### Corrigido
+
+- o doctor não fica mais mudo enquanto sonda: a linha de cada modelo sai assim que ele responde (em terminal, uma linha "⟳ N/M testando …" é atualizada no lugar), então a fila do trial não parece mais console travado
+- o detalhe do timeout sugere --timeout-ms
+- depois do --fix-keys nvidia o doctor avisa que os modelos passam a dividir a chave do provider, então timeout costuma ser fila do trial, não chave quebrada
+
 ## [0.7.0] - 2026-12-07
 
 ### Adicionado

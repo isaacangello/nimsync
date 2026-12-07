@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-07
+
+### Fixed
+
+- doctor no longer stays silent while probing: each model line is printed as soon as it answers (in a terminal a live "⟳ N/M testing …" line updates in place), so a full trial queue no longer looks like a hung console
+- the timeout detail now suggests --timeout-ms
+- after --fix-keys nvidia doctor warns that the models now share the provider key, so a timeout is usually the trial queue rather than a broken key
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
